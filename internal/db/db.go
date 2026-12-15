@@ -101,7 +101,9 @@ func ImportLogFile(db *sql.DB, logFilePath string) error {
 			NULL '-',
 			ALLOW_QUOTED_NULLS TRUE,
 			NULL_PADDING TRUE,
-			IGNORE_ERRORS TRUE
+			IGNORE_ERRORS TRUE,
+			AUTO_DETECT FALSE,
+			STRICT_MODE FALSE
 		);
 	`, tableName, logFilePath)
 	_, err = db.Exec(query)
