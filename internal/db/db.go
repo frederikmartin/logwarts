@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"runtime"
 	"strings"
 
@@ -45,8 +46,20 @@ const importsTableQuery = `
 	);
 `
 
+var sessionNamePattern = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
+
+func LogTableName(sessionName string) (string, error) {
+	if !sessionNamePattern.MatchString(sessionName) {
+		return "", fmt.Errorf("Invalid session name '%s'", sessionName)
+	}
+	return "alb_logs_" + sessionName, nil
+}
+
 func LogCount(db *sql.DB, sessionName string) (int64, error) {
-	tableName := fmt.Sprintf("alb_logs_%s", sessionName)
+	tableName, err := LogTableName(sessionName)
+	if err != nil {
+		return 0, err
+	}
 
 	var exists bool
 	existsQuery := `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = ?)`
@@ -125,8 +138,19 @@ func logFieldNames() string {
 	return strings.Join(names, ", ")
 }
 
+func logFieldTypes() string {
+	types := make([]string, len(LogFields))
+	for i, field := range LogFields {
+		types[i] = fmt.Sprintf("'%s': '%s'", field.Name, field.Type)
+	}
+	return strings.Join(types, ", ")
+}
+
 func EnsureLogTable(db *sql.DB, sessionName string) error {
-	tableName := fmt.Sprintf("alb_logs_%s", sessionName)
+	tableName, err := LogTableName(sessionName)
+	if err != nil {
+		return err
+	}
 
 	columns := make([]string, len(LogFields))
 	for i, field := range LogFields {
@@ -228,6 +252,11 @@ func lastRejectScan(tx *sql.Tx) (int64, error) {
 }
 
 func ImportLogFile(db *sql.DB, sessionName, logFilePath string) (ImportResult, error) {
+	tableName, err := LogTableName(sessionName)
+	if err != nil {
+		return ImportResult{}, err
+	}
+
 	fileHash, err := hashFile(logFilePath)
 	if err != nil {
 		return ImportResult{}, fmt.Errorf("Failed to read log file: %v", err)
@@ -258,23 +287,24 @@ func ImportLogFile(db *sql.DB, sessionName, logFilePath string) (ImportResult, e
 		return ImportResult{}, fmt.Errorf("Failed to read rejected lines: %v", err)
 	}
 
-	tableName := fmt.Sprintf("alb_logs_%s", sessionName)
 	query := fmt.Sprintf(`
-		COPY %s (%s) FROM '%s' (
-			DELIMITER ' ',
-			HEADER FALSE,
-			QUOTE '"',
-			ESCAPE '"',
-			NULL '-',
-			ALLOW_QUOTED_NULLS TRUE,
-			NULL_PADDING TRUE,
-			IGNORE_ERRORS TRUE,
-			AUTO_DETECT FALSE,
-			STRICT_MODE FALSE,
-			STORE_REJECTS TRUE
-		);
-	`, tableName, logFieldNames(), logFilePath)
-	result, err := tx.Exec(query)
+		INSERT INTO %s (%s)
+		SELECT * FROM read_csv(?,
+			columns = {%s},
+			delim = ' ',
+			header = false,
+			quote = '"',
+			escape = '"',
+			nullstr = '-',
+			allow_quoted_nulls = true,
+			null_padding = true,
+			ignore_errors = true,
+			auto_detect = false,
+			strict_mode = false,
+			store_rejects = true
+		)
+	`, tableName, logFieldNames(), logFieldTypes())
+	result, err := tx.Exec(query, logFilePath)
 	if err != nil {
 		return ImportResult{}, fmt.Errorf("Failed to import log file: %v", err)
 	}
@@ -306,13 +336,17 @@ func ExecuteQuery(db *sql.DB, query string) (*sql.Rows, error) {
 }
 
 func DeleteLogs(db *sql.DB, sessionName string) error {
+	tableName, err := LogTableName(sessionName)
+	if err != nil {
+		return err
+	}
+
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	tableName := fmt.Sprintf("alb_logs_%s", sessionName)
 	query := fmt.Sprintf(`DROP TABLE IF EXISTS %s;`, tableName)
 	if _, err := tx.Exec(query); err != nil {
 		return err
@@ -329,7 +363,10 @@ func DeleteLogs(db *sql.DB, sessionName string) error {
 }
 
 func GetFilteredStats(db *sql.DB, sessionName, filter string) (*sql.Rows, error) {
-	tableName := fmt.Sprintf("alb_logs_%s", sessionName)
+	tableName, err := LogTableName(sessionName)
+	if err != nil {
+		return nil, err
+	}
 
 	query := fmt.Sprintf(`
 	SELECT
@@ -341,12 +378,12 @@ func GetFilteredStats(db *sql.DB, sessionName, filter string) (*sql.Rows, error)
 		AVG(target_processing_time) FILTER (WHERE target_processing_time >= 0) AS avg_response_time
 	FROM
 		%s
-	WHERE REGEXP_MATCHES(request, '%s')
+	WHERE REGEXP_MATCHES(request, ?)
 	GROUP BY
 		minute
 	ORDER BY
 		minute;
-	`, tableName, filter)
+	`, tableName)
 
-	return db.Query(query)
+	return db.Query(query, filter)
 }

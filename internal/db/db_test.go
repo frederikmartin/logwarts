@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/frederikmartin/logwarts/internal/session"
 )
 
 func setupImportTest(t *testing.T) *sql.DB {
@@ -554,6 +556,126 @@ func TestEnsureLogTableUpgradesFloatColumns(t *testing.T) {
 	}
 	if got := countRows(t, conn, "true"); got != 20 {
 		t.Errorf("rows = %d, want 20", got)
+	}
+}
+
+func TestLogTableName(t *testing.T) {
+	tests := []struct {
+		sessionName string
+		want        string
+		wantErr     bool
+	}{
+		{"t1", "alb_logs_t1", false},
+		{"_1abc", "alb_logs__1abc", false},
+		{strings.Repeat("a", 63), "alb_logs_" + strings.Repeat("a", 63), false},
+		{"", "", true},
+		{"T1", "", true},
+		{"1abc", "", true},
+		{"my-sess", "", true},
+		{"x; DROP TABLE y", "", true},
+		{strings.Repeat("a", 64), "", true},
+	}
+	for _, tt := range tests {
+		got, err := LogTableName(tt.sessionName)
+		if (err != nil) != tt.wantErr || got != tt.want {
+			t.Errorf("LogTableName(%q) = %q, %v, want %q, error %v", tt.sessionName, got, err, tt.want, tt.wantErr)
+		}
+	}
+}
+
+func TestLogTableNameAcceptsSanitizedNames(t *testing.T) {
+	for _, input := range []string{"My-Sess", "1abc", "a b; c", "ÄÖÜ", "_", strings.Repeat("9", 100)} {
+		name, err := session.SanitizeSessionName(input)
+		if err != nil {
+			t.Fatalf("SanitizeSessionName(%q) error = %v", input, err)
+		}
+		if _, err := LogTableName(name); err != nil {
+			t.Errorf("LogTableName(%q) for input %q error = %v", name, input, err)
+		}
+	}
+}
+
+func TestInvalidSessionNameIsRejected(t *testing.T) {
+	conn := setupImportTest(t)
+	if _, err := conn.Exec("CREATE TABLE y (x INTEGER)"); err != nil {
+		t.Fatalf("create table y error = %v", err)
+	}
+	name := "x; DROP TABLE y; --"
+	path := writeLogFile(t, sampleLines(t))
+
+	if err := EnsureLogTable(conn, name); err == nil {
+		t.Error("EnsureLogTable() error = nil, want error")
+	}
+	if _, err := LogCount(conn, name); err == nil {
+		t.Error("LogCount() error = nil, want error")
+	}
+	if _, err := ImportLogFile(conn, name, path); err == nil {
+		t.Error("ImportLogFile() error = nil, want error")
+	}
+	if err := DeleteLogs(conn, name); err == nil {
+		t.Error("DeleteLogs() error = nil, want error")
+	}
+	if _, err := GetFilteredStats(conn, name, ""); err == nil {
+		t.Error("GetFilteredStats() error = nil, want error")
+	}
+
+	if got := queryInt(t, conn, "SELECT count(*) FROM information_schema.tables WHERE table_name = 'y'"); got != 1 {
+		t.Errorf("tables named y = %d, want 1", got)
+	}
+}
+
+func TestGetFilteredStatsFilter(t *testing.T) {
+	conn := setupImportTest(t)
+	lines := sampleLines(t)
+	importFile(t, conn, "test", writeLogFile(t, lines))
+	postLines := 0
+	for _, line := range lines {
+		if strings.Contains(line, `"POST `) {
+			postLines++
+		}
+	}
+
+	tests := []struct {
+		filter string
+		want   int64
+	}{
+		{"", int64(len(lines))},
+		{"^POST ", int64(postLines)},
+		{"it's", 0},
+		{"' OR '1'='1", 0},
+	}
+	for _, tt := range tests {
+		rows, err := GetFilteredStats(conn, "test", tt.filter)
+		if err != nil {
+			t.Errorf("GetFilteredStats(%q) error = %v", tt.filter, err)
+			continue
+		}
+		var requests int64
+		for _, row := range readStats(t, rows) {
+			requests += row.requests
+		}
+		if requests != tt.want {
+			t.Errorf("GetFilteredStats(%q) requests = %d, want %d", tt.filter, requests, tt.want)
+		}
+	}
+}
+
+func TestImportLogFileWithQuoteInPath(t *testing.T) {
+	conn := setupImportTest(t)
+	path := filepath.Join(t.TempDir(), "x'; CREATE TABLE pwned (x INTEGER); --.log")
+	if err := os.WriteFile(path, []byte(strings.Join(sampleLines(t), "\n")+"\n"), 0o644); err != nil {
+		t.Fatalf("write log file error = %v", err)
+	}
+
+	if !importFile(t, conn, "test", path) {
+		t.Error("ImportLogFile() imported = false, want true")
+	}
+
+	if got := countRows(t, conn, "true"); got != 20 {
+		t.Errorf("rows = %d, want 20", got)
+	}
+	if got := queryInt(t, conn, "SELECT count(*) FROM information_schema.tables WHERE table_name = 'pwned'"); got != 0 {
+		t.Errorf("tables named pwned = %d, want 0", got)
 	}
 }
 

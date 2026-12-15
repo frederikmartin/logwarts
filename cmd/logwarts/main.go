@@ -282,7 +282,11 @@ var queryCmd = &cobra.Command{
 			fmt.Errorf("Failed to get active session for import: %v", err)
 			os.Exit(1)
 		}
-		tableName := fmt.Sprintf("alb_logs_%s", activeSessions.Name)
+		tableName, err := db.LogTableName(activeSessions.Name)
+		if err != nil {
+			fmt.Printf("Failed to get log table: %v\n", err)
+			os.Exit(1)
+		}
 
 		sqlQuery := strings.Replace(args[0], "alb_logs", tableName, 1)
 
@@ -339,12 +343,11 @@ var statsCmd = &cobra.Command{
 			os.Exit(1)
 		}
 
-		sanitizedFilter, err := sanitizeRegex(statsRequestFilter)
-		if err != nil {
-			fmt.Printf("Filter is not a valid regex pattern: %v", err)
+		if err := validateRegex(statsRequestFilter); err != nil {
+			fmt.Printf("Filter is not a valid regex pattern: %v\n", err)
 			os.Exit(1)
 		}
-		stats, err := db.GetFilteredStats(dbConn, sess.Name, sanitizedFilter)
+		stats, err := db.GetFilteredStats(dbConn, sess.Name, statsRequestFilter)
 		if err != nil {
 			fmt.Printf("Failed to retrieve stats: %v\n", err)
 			os.Exit(1)
@@ -375,12 +378,9 @@ var fieldsCmd = &cobra.Command{
 	},
 }
 
-func sanitizeRegex(pattern string) (string, error) {
+func validateRegex(pattern string) error {
 	_, err := regexp.Compile(pattern)
-	if err != nil {
-		return "", err
-	}
-	return pattern, nil
+	return err
 }
 
 func displayResults(rows *sql.Rows) error {
