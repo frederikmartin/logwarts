@@ -277,23 +277,10 @@ var queryCmd = &cobra.Command{
 	Short: "Run a SQL query against database",
 	Args:  cobra.ExactArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
-		activeSessions, err := session.GetActiveSession()
-		if err != nil {
-			fmt.Errorf("Failed to get active session for import: %v", err)
-			os.Exit(1)
-		}
-		tableName, err := db.LogTableName(activeSessions.Name)
-		if err != nil {
-			fmt.Printf("Failed to get log table: %v\n", err)
-			os.Exit(1)
-		}
-
-		sqlQuery := strings.Replace(args[0], "alb_logs", tableName, 1)
-
 		sess, err := session.GetActiveSession()
 		if err != nil {
 			fmt.Printf("Failed to get active session: %v\n", err)
-			return
+			os.Exit(1)
 		}
 		dbConn, err := db.Connect(sess.DBPath)
 		if err != nil {
@@ -307,16 +294,9 @@ var queryCmd = &cobra.Command{
 			os.Exit(1)
 		}
 
-		rows, err := db.ExecuteQuery(dbConn, sqlQuery)
+		err = db.QueryLogs(dbConn, sess.Name, args[0], displayResults)
 		if err != nil {
 			fmt.Printf("Failed to execute query: %v\n", err)
-			os.Exit(1)
-		}
-		defer rows.Close()
-
-		err = displayResults(rows)
-		if err != nil {
-			fmt.Printf("Failed to display results: %v\n", err)
 			os.Exit(1)
 		}
 	},

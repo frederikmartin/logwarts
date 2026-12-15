@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -618,6 +619,9 @@ func TestInvalidSessionNameIsRejected(t *testing.T) {
 	if _, err := GetFilteredStats(conn, name, ""); err == nil {
 		t.Error("GetFilteredStats() error = nil, want error")
 	}
+	if err := QueryLogs(conn, name, "SELECT 1", func(*sql.Rows) error { return nil }); err == nil {
+		t.Error("QueryLogs() error = nil, want error")
+	}
 
 	if got := queryInt(t, conn, "SELECT count(*) FROM information_schema.tables WHERE table_name = 'y'"); got != 1 {
 		t.Errorf("tables named y = %d, want 1", got)
@@ -676,6 +680,65 @@ func TestImportLogFileWithQuoteInPath(t *testing.T) {
 	}
 	if got := queryInt(t, conn, "SELECT count(*) FROM information_schema.tables WHERE table_name = 'pwned'"); got != 0 {
 		t.Errorf("tables named pwned = %d, want 0", got)
+	}
+}
+
+func queryLogsRow(t *testing.T, conn *sql.DB, query string, dest ...any) error {
+	t.Helper()
+	return QueryLogs(conn, "test", query, func(rows *sql.Rows) error {
+		if !rows.Next() {
+			return fmt.Errorf("no rows: %v", rows.Err())
+		}
+		return rows.Scan(dest...)
+	})
+}
+
+func TestQueryLogsResolvesEveryReference(t *testing.T) {
+	conn := setupImportTest(t)
+	conn.SetMaxOpenConns(4)
+	if err := EnsureLogTable(conn, "other"); err != nil {
+		t.Fatalf("EnsureLogTable() error = %v", err)
+	}
+	lines := sampleLines(t)
+	importFile(t, conn, "test", writeLogFile(t, lines))
+	importFile(t, conn, "other", writeLogFile(t, lines[:1]))
+
+	var first, second, other int
+	var label string
+	query := `SELECT (SELECT count(*) FROM alb_logs), (SELECT count(*) FROM alb_logs), 'alb_logs', (SELECT count(*) FROM alb_logs_other)`
+	if err := queryLogsRow(t, conn, query, &first, &second, &label, &other); err != nil {
+		t.Fatalf("QueryLogs() error = %v", err)
+	}
+
+	if first != 20 || second != 20 || label != "alb_logs" || other != 1 {
+		t.Errorf("QueryLogs() = %d, %d, %q, %d, want 20, 20, %q, 1", first, second, label, other, "alb_logs")
+	}
+}
+
+func TestQueryLogsViewIsReadOnly(t *testing.T) {
+	conn := setupImportTest(t)
+	importFile(t, conn, "test", writeLogFile(t, sampleLines(t)))
+	noRows := func(*sql.Rows) error { return nil }
+
+	for _, statement := range []string{
+		"DELETE FROM alb_logs",
+		"INSERT INTO alb_logs (type) VALUES ('http')",
+		"UPDATE alb_logs SET type = 'x'",
+		"DROP TABLE alb_logs",
+	} {
+		if err := QueryLogs(conn, "test", statement, noRows); err == nil {
+			t.Errorf("QueryLogs(%q) error = nil, want error", statement)
+		}
+	}
+	if got := countRows(t, conn, "true"); got != 20 {
+		t.Errorf("rows after writes to view = %d, want 20", got)
+	}
+
+	if err := QueryLogs(conn, "test", "DELETE FROM alb_logs_test WHERE type = 'https'", noRows); err != nil {
+		t.Fatalf("QueryLogs() delete from session table error = %v", err)
+	}
+	if got := countRows(t, conn, "type = 'https'"); got != 0 {
+		t.Errorf("https rows after delete = %d, want 0", got)
 	}
 }
 

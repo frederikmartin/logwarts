@@ -91,6 +91,8 @@ logwarts query "SELECT * FROM alb_logs LIMIT 10;"
 
 This command retrieves the first 10 rows from the ALB log table associated with the active session `my_session`.
 
+`alb_logs` is a read-only view of the log table of the active session. To change or delete data, use the table name `alb_logs_<session_name>`, for example `alb_logs_my_session`.
+
 ### Displaying Statistics with a Request Filter
 
 You can filter log entries using a regex pattern on the `request` field to analyze specific types of requests.

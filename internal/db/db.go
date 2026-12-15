@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -331,8 +332,31 @@ func ImportLogFile(db *sql.DB, sessionName, logFilePath string) (ImportResult, e
 	return ImportResult{Imported: true, Rows: rowCount, InvalidLines: invalidLines}, nil
 }
 
-func ExecuteQuery(db *sql.DB, query string) (*sql.Rows, error) {
-	return db.Query(query)
+func QueryLogs(db *sql.DB, sessionName, query string, handle func(*sql.Rows) error) error {
+	tableName, err := LogTableName(sessionName)
+	if err != nil {
+		return err
+	}
+
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("Failed to open connection: %v", err)
+	}
+	defer conn.Close()
+
+	view := fmt.Sprintf(`CREATE OR REPLACE TEMP VIEW alb_logs AS SELECT * FROM %s`, tableName)
+	if _, err := conn.ExecContext(ctx, view); err != nil {
+		return fmt.Errorf("Failed to create alb_logs view: %v", err)
+	}
+
+	rows, err := conn.QueryContext(ctx, query)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	return handle(rows)
 }
 
 func DeleteLogs(db *sql.DB, sessionName string) error {
