@@ -47,11 +47,20 @@ func writeLogFile(t *testing.T, lines []string) string {
 
 func importFile(t *testing.T, conn *sql.DB, sessionName, path string) bool {
 	t.Helper()
-	imported, err := ImportLogFile(conn, sessionName, path)
+	result, err := ImportLogFile(conn, sessionName, path)
 	if err != nil {
 		t.Fatalf("ImportLogFile(%q) error = %v", sessionName, err)
 	}
-	return imported
+	return result.Imported
+}
+
+func importResult(t *testing.T, conn *sql.DB, lines []string) ImportResult {
+	t.Helper()
+	result, err := ImportLogFile(conn, "test", writeLogFile(t, lines))
+	if err != nil {
+		t.Fatalf("ImportLogFile() error = %v", err)
+	}
+	return result
 }
 
 func queryInt(t *testing.T, conn *sql.DB, query string, args ...any) int {
@@ -153,10 +162,50 @@ func TestImportLogFileSkipsInvalidLines(t *testing.T) {
 	lines := sampleLines(t)
 	lines = append([]string{"garbage line", "http not-a-time"}, lines...)
 
-	importFile(t, conn, "test", writeLogFile(t, lines))
+	result := importResult(t, conn, lines)
 
+	want := ImportResult{Imported: true, Rows: 20, InvalidLines: 2}
+	if result != want {
+		t.Errorf("ImportLogFile() = %+v, want %+v", result, want)
+	}
 	if got := countRows(t, conn, "true"); got != 20 {
 		t.Errorf("rows = %d, want 20", got)
+	}
+}
+
+func TestImportLogFileCountsInvalidLinesPerFile(t *testing.T) {
+	conn := setupImportTest(t)
+	conn.SetMaxOpenConns(1)
+	lines := sampleLines(t)
+
+	tests := []struct {
+		name  string
+		lines []string
+		want  ImportResult
+	}{
+		{"clean first file", lines[:5], ImportResult{Imported: true, Rows: 5}},
+		{"two invalid lines", append([]string{"garbage line", "http not-a-time"}, lines[5:10]...), ImportResult{Imported: true, Rows: 5, InvalidLines: 2}},
+		{"clean file after invalid lines", lines[10:15], ImportResult{Imported: true, Rows: 5}},
+		{"one invalid line", append([]string{"garbage line"}, lines[15:]...), ImportResult{Imported: true, Rows: 5, InvalidLines: 1}},
+	}
+	for _, tt := range tests {
+		if got := importResult(t, conn, tt.lines); got != tt.want {
+			t.Errorf("%s: ImportLogFile() = %+v, want %+v", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestImportLogFileResultForImportedFile(t *testing.T) {
+	conn := setupImportTest(t)
+	path := writeLogFile(t, sampleLines(t))
+	importFile(t, conn, "test", path)
+
+	result, err := ImportLogFile(conn, "test", path)
+	if err != nil {
+		t.Fatalf("ImportLogFile() error = %v", err)
+	}
+	if result != (ImportResult{}) {
+		t.Errorf("ImportLogFile() = %+v, want %+v", result, ImportResult{})
 	}
 }
 

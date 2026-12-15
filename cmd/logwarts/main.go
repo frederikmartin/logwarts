@@ -249,20 +249,27 @@ func listLogFiles(dir string) ([]string, error) {
 func importFiles(dbConn *sql.DB, sessionName string, files []string) {
 	bar := progressbar.Default(int64(len(files)), "Importing logs")
 	importedCount, skippedCount, failedCount := 0, 0, 0
+	var rowCount, invalidLines int64
 	for _, filePath := range files {
-		imported, err := db.ImportLogFile(dbConn, sessionName, filePath)
+		result, err := db.ImportLogFile(dbConn, sessionName, filePath)
 		bar.Add(1)
 		switch {
 		case err != nil:
 			fmt.Printf("\nFailed to import file '%s': %v\n", filePath, err)
 			failedCount++
-		case imported:
+		case result.Imported:
 			importedCount++
+			rowCount += result.Rows
+			invalidLines += result.InvalidLines
+			if result.InvalidLines > 0 {
+				fmt.Printf("\nSkipped %d invalid line(s) in file '%s'\n", result.InvalidLines, filePath)
+			}
 		default:
 			skippedCount++
 		}
 	}
-	fmt.Printf("\nImported %d/%d file(s), %d already imported, %d failed\n", importedCount, len(files), skippedCount, failedCount)
+	fmt.Printf("\nImported %d/%d file(s) with %d row(s), %d already imported, %d failed, %d invalid line(s) skipped\n",
+		importedCount, len(files), rowCount, skippedCount, failedCount, invalidLines)
 }
 
 var queryCmd = &cobra.Command{

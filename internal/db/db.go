@@ -209,30 +209,53 @@ func hashFile(path string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func ImportLogFile(db *sql.DB, sessionName, logFilePath string) (bool, error) {
+type ImportResult struct {
+	Imported     bool
+	Rows         int64
+	InvalidLines int64
+}
+
+func lastRejectScan(tx *sql.Tx) (int64, error) {
+	var exists bool
+	existsQuery := `SELECT count(*) > 0 FROM duckdb_tables() WHERE temporary AND table_name = 'reject_errors'`
+	if err := tx.QueryRow(existsQuery).Scan(&exists); err != nil || !exists {
+		return 0, err
+	}
+
+	var scanID int64
+	err := tx.QueryRow(`SELECT coalesce(max(scan_id), 0) FROM reject_errors`).Scan(&scanID)
+	return scanID, err
+}
+
+func ImportLogFile(db *sql.DB, sessionName, logFilePath string) (ImportResult, error) {
 	fileHash, err := hashFile(logFilePath)
 	if err != nil {
-		return false, fmt.Errorf("Failed to read log file: %v", err)
+		return ImportResult{}, fmt.Errorf("Failed to read log file: %v", err)
 	}
 
 	tx, err := db.Begin()
 	if err != nil {
-		return false, fmt.Errorf("Failed to start transaction: %v", err)
+		return ImportResult{}, fmt.Errorf("Failed to start transaction: %v", err)
 	}
 	defer tx.Rollback()
 
 	if _, err := tx.Exec(importsTableQuery); err != nil {
-		return false, fmt.Errorf("Failed to create imports table: %v", err)
+		return ImportResult{}, fmt.Errorf("Failed to create imports table: %v", err)
 	}
 
 	var exists bool
 	existsQuery := `SELECT EXISTS (SELECT 1 FROM logwarts_imports WHERE session = ? AND file_hash = ?)`
 	err = tx.QueryRow(existsQuery, sessionName, fileHash).Scan(&exists)
 	if err != nil {
-		return false, fmt.Errorf("Failed to check imported files: %v", err)
+		return ImportResult{}, fmt.Errorf("Failed to check imported files: %v", err)
 	}
 	if exists {
-		return false, nil
+		return ImportResult{}, nil
+	}
+
+	lastScan, err := lastRejectScan(tx)
+	if err != nil {
+		return ImportResult{}, fmt.Errorf("Failed to read rejected lines: %v", err)
 	}
 
 	tableName := fmt.Sprintf("alb_logs_%s", sessionName)
@@ -247,28 +270,35 @@ func ImportLogFile(db *sql.DB, sessionName, logFilePath string) (bool, error) {
 			NULL_PADDING TRUE,
 			IGNORE_ERRORS TRUE,
 			AUTO_DETECT FALSE,
-			STRICT_MODE FALSE
+			STRICT_MODE FALSE,
+			STORE_REJECTS TRUE
 		);
 	`, tableName, logFieldNames(), logFilePath)
 	result, err := tx.Exec(query)
 	if err != nil {
-		return false, fmt.Errorf("Failed to import log file: %v", err)
+		return ImportResult{}, fmt.Errorf("Failed to import log file: %v", err)
 	}
 	rowCount, err := result.RowsAffected()
 	if err != nil {
-		return false, fmt.Errorf("Failed to count imported rows: %v", err)
+		return ImportResult{}, fmt.Errorf("Failed to count imported rows: %v", err)
+	}
+
+	var invalidLines int64
+	rejectsQuery := `SELECT count(DISTINCT line) FROM reject_errors WHERE scan_id > ?`
+	if err := tx.QueryRow(rejectsQuery, lastScan).Scan(&invalidLines); err != nil {
+		return ImportResult{}, fmt.Errorf("Failed to count invalid lines: %v", err)
 	}
 
 	insertQuery := `INSERT INTO logwarts_imports (session, file_hash, file_path, row_count) VALUES (?, ?, ?, ?)`
 	_, err = tx.Exec(insertQuery, sessionName, fileHash, logFilePath, rowCount)
 	if err != nil {
-		return false, fmt.Errorf("Failed to record imported file: %v", err)
+		return ImportResult{}, fmt.Errorf("Failed to record imported file: %v", err)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("Failed to import log file: %v", err)
+		return ImportResult{}, fmt.Errorf("Failed to import log file: %v", err)
 	}
-	return true, nil
+	return ImportResult{Imported: true, Rows: rowCount, InvalidLines: invalidLines}, nil
 }
 
 func ExecuteQuery(db *sql.DB, query string) (*sql.Rows, error) {
