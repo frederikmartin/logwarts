@@ -101,6 +101,8 @@ You can filter log entries using a regex pattern on the `request` field to analy
 logwarts stats --filter="POST /api/v1/login.*"
 ```
 
+The response times use `target_processing_time`. AWS writes `-1` in this field when no target responded. The response times exclude these requests, and the `no_target_response` column counts them.
+
 ### Examples
 
 See [AWS docs](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-access-logs.html) for available columns to filter by.

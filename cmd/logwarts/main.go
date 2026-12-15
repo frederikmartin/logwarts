@@ -322,7 +322,7 @@ var statsCmd = &cobra.Command{
 			fmt.Printf("Filter is not a valid regex pattern: %v", err)
 			os.Exit(1)
 		}
-		stats, err := db.GetFilteredStats(dbConn, sanitizedFilter)
+		stats, err := db.GetFilteredStats(dbConn, sess.Name, sanitizedFilter)
 		if err != nil {
 			fmt.Printf("Failed to retrieve stats: %v\n", err)
 			os.Exit(1)

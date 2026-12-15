@@ -10,7 +10,6 @@ import (
 	"runtime"
 
 	_ "github.com/duckdb/duckdb-go/v2"
-	"github.com/frederikmartin/logwarts/internal/session"
 )
 
 func Connect(dbPath string) (*sql.DB, error) {
@@ -215,20 +214,17 @@ func DeleteLogs(db *sql.DB, sessionName string) error {
 	return tx.Commit()
 }
 
-func GetFilteredStats(db *sql.DB, filter string) (*sql.Rows, error) {
-	activeSessions, err := session.GetActiveSession()
-	if err != nil {
-		return nil, fmt.Errorf("Failed to get active session for import: %v", err)
-	}
-	tableName := fmt.Sprintf("alb_logs_%s", activeSessions.Name)
+func GetFilteredStats(db *sql.DB, sessionName, filter string) (*sql.Rows, error) {
+	tableName := fmt.Sprintf("alb_logs_%s", sessionName)
 
 	query := fmt.Sprintf(`
 	SELECT
 		DATE_TRUNC('minute', time) AS minute,
 		COUNT(*) AS requests,
-		MIN(TRY_CAST(target_processing_time AS DOUBLE)) AS min_response_time,
-		MAX(TRY_CAST(target_processing_time AS DOUBLE)) AS max_response_time,
-		AVG(TRY_CAST(target_processing_time AS DOUBLE)) AS avg_response_time
+		COUNT(*) FILTER (WHERE target_processing_time < 0) AS no_target_response,
+		MIN(TRY_CAST(target_processing_time AS DOUBLE)) FILTER (WHERE target_processing_time >= 0) AS min_response_time,
+		MAX(TRY_CAST(target_processing_time AS DOUBLE)) FILTER (WHERE target_processing_time >= 0) AS max_response_time,
+		AVG(TRY_CAST(target_processing_time AS DOUBLE)) FILTER (WHERE target_processing_time >= 0) AS avg_response_time
 	FROM
 		%s
 	WHERE REGEXP_MATCHES(request, '%s')

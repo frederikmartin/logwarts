@@ -2,10 +2,12 @@ package db
 
 import (
 	"database/sql"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func setupImportTest(t *testing.T) *sql.DB {
@@ -264,6 +266,84 @@ func TestLogCount(t *testing.T) {
 
 	if got, err := LogCount(conn, "test"); err != nil || got != 20 {
 		t.Errorf("LogCount(\"test\") after import = %d, %v, want 20, nil", got, err)
+	}
+}
+
+func withTargetTime(t *testing.T, line, value string) string {
+	t.Helper()
+	const times = " 0.001 0.002 0.001 "
+	if !strings.Contains(line, times) {
+		t.Fatalf("sample line does not contain %q", times)
+	}
+	return strings.Replace(line, times, " 0.001 "+value+" 0.001 ", 1)
+}
+
+type statsRow struct {
+	requests         int64
+	noTargetResponse int64
+	min, max, avg    sql.NullFloat64
+}
+
+func readStats(t *testing.T, rows *sql.Rows) []statsRow {
+	t.Helper()
+	defer rows.Close()
+	var result []statsRow
+	for rows.Next() {
+		var minute time.Time
+		var r statsRow
+		if err := rows.Scan(&minute, &r.requests, &r.noTargetResponse, &r.min, &r.max, &r.avg); err != nil {
+			t.Fatalf("scan stats error = %v", err)
+		}
+		result = append(result, r)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("stats rows error = %v", err)
+	}
+	return result
+}
+
+func assertNear(t *testing.T, name string, got sql.NullFloat64, want float64) {
+	t.Helper()
+	if !got.Valid || math.Abs(got.Float64-want) > 1e-6 {
+		t.Errorf("%s = %v, want %v", name, got, want)
+	}
+}
+
+func TestGetFilteredStatsIgnoresMissingTargetResponse(t *testing.T) {
+	conn := setupImportTest(t)
+	base := sampleLines(t)[0]
+	nextMinute := strings.Replace(base, "T22:24:", "T22:25:", 1)
+	lines := []string{
+		withTargetTime(t, base, "0.002"),
+		withTargetTime(t, base, "0.004"),
+		withTargetTime(t, base, "-1"),
+		withTargetTime(t, nextMinute, "-1"),
+	}
+	importFile(t, conn, "test", writeLogFile(t, lines))
+
+	rows, err := GetFilteredStats(conn, "test", "")
+	if err != nil {
+		t.Fatalf("GetFilteredStats() error = %v", err)
+	}
+	stats := readStats(t, rows)
+
+	if len(stats) != 2 {
+		t.Fatalf("stats rows = %d, want 2", len(stats))
+	}
+	first := stats[0]
+	if first.requests != 3 || first.noTargetResponse != 1 {
+		t.Errorf("first minute requests, no_target_response = %d, %d, want 3, 1", first.requests, first.noTargetResponse)
+	}
+	assertNear(t, "min_response_time", first.min, 0.002)
+	assertNear(t, "max_response_time", first.max, 0.004)
+	assertNear(t, "avg_response_time", first.avg, 0.003)
+
+	second := stats[1]
+	if second.requests != 1 || second.noTargetResponse != 1 {
+		t.Errorf("second minute requests, no_target_response = %d, %d, want 1, 1", second.requests, second.noTargetResponse)
+	}
+	if second.min.Valid || second.max.Valid || second.avg.Valid {
+		t.Errorf("second minute times = %v, %v, %v, want NULL", second.min, second.max, second.avg)
 	}
 }
 
