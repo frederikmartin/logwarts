@@ -72,6 +72,8 @@ logwarts session create my_session
 
 This command creates a new session named `my_session` and automatically sets it as active. All subsequent imports and queries will be tied to this session's ALB log table.
 
+Logwarts stores the list of sessions in `logwarts/sessions.db` in your user configuration directory (`~/Library/Application Support` on macOS, `~/.config` on Linux). The log data of a session stays in `logwarts.duckdb` in the directory where you created the session.
+
 ### Session-based Log Import
 
 When importing logs, Logwarts now dynamically creates a new ALB log table for each session, allowing you to maintain separate log data for different contexts. This eliminates the need to mix data from different sources or analysis sessions.

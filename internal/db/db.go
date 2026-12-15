@@ -45,15 +45,26 @@ const importsTableQuery = `
 	);
 `
 
-func InitializeLogTable(db *sql.DB) error {
-	activeSessions, err := session.GetActiveSession()
-	if err != nil {
-		return fmt.Errorf("Failed to get active session for import: %v", err)
+func LogCount(db *sql.DB, sessionName string) (int64, error) {
+	tableName := fmt.Sprintf("alb_logs_%s", sessionName)
+
+	var exists bool
+	existsQuery := `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = ?)`
+	if err := db.QueryRow(existsQuery, tableName).Scan(&exists); err != nil {
+		return 0, fmt.Errorf("Failed to check log table: %v", err)
 	}
-	return createLogTable(db, activeSessions.Name)
+	if !exists {
+		return 0, nil
+	}
+
+	var count int64
+	if err := db.QueryRow(fmt.Sprintf(`SELECT count(*) FROM %s`, tableName)).Scan(&count); err != nil {
+		return 0, fmt.Errorf("Failed to count logs: %v", err)
+	}
+	return count, nil
 }
 
-func createLogTable(db *sql.DB, sessionName string) error {
+func CreateLogTable(db *sql.DB, sessionName string) error {
 	tableName := fmt.Sprintf("alb_logs_%s", sessionName)
 
 	query := fmt.Sprintf(`

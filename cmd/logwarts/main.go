@@ -77,6 +77,11 @@ var sessionCmd = &cobra.Command{
 				fmt.Println("Error creating session:", err)
 				return
 			}
+			sess, err := session.GetActiveSession()
+			if err != nil {
+				fmt.Printf("Failed to get active session: %v\n", err)
+				return
+			}
 
 			dbConn, err := db.Connect(dbPath)
 			if err != nil {
@@ -84,7 +89,17 @@ var sessionCmd = &cobra.Command{
 				return
 			}
 			defer dbConn.Close()
-			err = db.InitializeLogTable(dbConn)
+
+			count, err := db.LogCount(dbConn, sess.Name)
+			if err != nil {
+				fmt.Printf("Failed to check existing logs: %v\n", err)
+				return
+			}
+			if count > 0 {
+				fmt.Printf("Session '%s' contains %d log rows from an earlier session with the same name. Use 'session kill %s' to delete them\n", sess.Name, count, sess.Name)
+			}
+
+			err = db.CreateLogTable(dbConn, sess.Name)
 			if err != nil {
 				fmt.Printf("Failed to initialize log table: %v\n", err)
 				return

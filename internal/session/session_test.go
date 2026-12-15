@@ -1,14 +1,56 @@
 package session
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func setTestHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	return home
+}
 
 func initTestSessions(t *testing.T) {
 	t.Helper()
-	t.Setenv("TMPDIR", t.TempDir())
+	setTestHome(t)
 	if err := Init(); err != nil {
 		t.Fatalf("Init() error = %v", err)
 	}
 	t.Cleanup(func() { Close() })
+}
+
+func TestInitCreatesPrivateDatabaseInConfigDir(t *testing.T) {
+	home := setTestHome(t)
+	if err := Init(); err != nil {
+		t.Fatalf("Init() error = %v", err)
+	}
+	t.Cleanup(func() { Close() })
+
+	dbPath, err := DBPath()
+	if err != nil {
+		t.Fatalf("DBPath() error = %v", err)
+	}
+	if rel, err := filepath.Rel(home, dbPath); err != nil || !filepath.IsLocal(rel) {
+		t.Errorf("DBPath() = %q, want a path below %q", dbPath, home)
+	}
+	if filepath.Base(dbPath) != "sessions.db" || filepath.Base(filepath.Dir(dbPath)) != "logwarts" {
+		t.Errorf("DBPath() = %q, want .../logwarts/sessions.db", dbPath)
+	}
+
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Errorf("session database not created: %v", err)
+	}
+	info, err := os.Stat(filepath.Dir(dbPath))
+	if err != nil {
+		t.Fatalf("stat session directory error = %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o700 {
+		t.Errorf("session directory mode = %o, want 700", perm)
+	}
 }
 
 func createTestSession(t *testing.T, name, dbPath string) {

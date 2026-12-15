@@ -26,9 +26,23 @@ type Session struct {
 	DBPath    string
 }
 
+func DBPath() (string, error) {
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(configDir, "logwarts", "sessions.db"), nil
+}
+
 func Init() error {
-	var err error
-	dbPath := filepath.Join(os.TempDir(), "logwarts_sessions.db")
+	dbPath, err := DBPath()
+	if err != nil {
+		return fmt.Errorf("Failed to find session database path: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+		return fmt.Errorf("Failed to create session database directory: %v", err)
+	}
+
 	sessionDB, err = sql.Open("sqlite3", dbPath)
 	if err != nil {
 		return fmt.Errorf("Failed to open session database: %v", err)
