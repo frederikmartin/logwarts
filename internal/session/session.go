@@ -2,6 +2,7 @@ package session
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -170,7 +171,33 @@ func ListSessions() ([]Session, error) {
 	return sessions, nil
 }
 
-func KillSession() error {
+func GetSession(name string) (*Session, error) {
+	sessionLock.Lock()
+	defer sessionLock.Unlock()
+
+	if sessionDB == nil {
+		return nil, fmt.Errorf("sessionDB is not initialized. Please call Initialize() first")
+	}
+
+	sessionName, err := SanitizeSessionName(name)
+	if err != nil {
+		return nil, fmt.Errorf("Invalid session name: %v", err)
+	}
+
+	selectQuery := `SELECT id, created_at, updated_at, name, state, db_path FROM sessions WHERE name = ?`
+	var session Session
+	row := sessionDB.QueryRow(selectQuery, sessionName)
+	err = row.Scan(&session.ID, &session.CreatedAt, &session.UpdatedAt, &session.Name, &session.State, &session.DBPath)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("Session with name '%s' not found", sessionName)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("Failed to read session '%s': %v", sessionName, err)
+	}
+	return &session, nil
+}
+
+func KillSession(name string) error {
 	sessionLock.Lock()
 	defer sessionLock.Unlock()
 
@@ -178,10 +205,17 @@ func KillSession() error {
 		return fmt.Errorf("sessionDB is not initialized. Please call Initialize() first")
 	}
 
-	query := `DELETE FROM sessions WHERE state = 'active'`
-	_, err := sessionDB.Exec(query)
+	query := `DELETE FROM sessions WHERE name = ?`
+	result, err := sessionDB.Exec(query, name)
 	if err != nil {
 		return fmt.Errorf("Failed to kill session: %v", err)
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("Failed to kill session: %v", err)
+	}
+	if deleted == 0 {
+		return fmt.Errorf("Session with name '%s' not found", name)
 	}
 
 	return nil

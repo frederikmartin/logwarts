@@ -143,16 +143,12 @@ func ExecuteQuery(db *sql.DB, query string) (*sql.Rows, error) {
 	return db.Query(query)
 }
 
-func DeleteLogs(db *sql.DB) error {
-	activeSessions, err := session.GetActiveSession()
-	if err != nil {
-		return fmt.Errorf("Failed to get active session for import: %v", err)
-	}
-	tableName := fmt.Sprintf("alb_logs_%s", activeSessions.Name)
+func DeleteLogs(db *sql.DB, sessionName string) error {
+	tableName := fmt.Sprintf("alb_logs_%s", sessionName)
 
 	query := fmt.Sprintf(`DROP TABLE IF EXISTS %s;`, tableName)
 
-	_, err = db.Exec(query)
+	_, err := db.Exec(query)
 	return err
 }
 

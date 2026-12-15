@@ -55,7 +55,7 @@ func init() {
 }
 
 var sessionCmd = &cobra.Command{
-	Use:   "session [create|attach|list|kill]",
+	Use:   "session [create <name>|attach <name>|list|kill [name]]",
 	Short: "Manage sessions (create, attach, list, kill)",
 	Args:  cobra.MinimumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
@@ -113,9 +113,15 @@ var sessionCmd = &cobra.Command{
 				}
 			}
 		case "kill":
-			sess, err := session.GetActiveSession()
+			var sess *session.Session
+			var err error
+			if len(args) > 1 {
+				sess, err = session.GetSession(args[1])
+			} else {
+				sess, err = session.GetActiveSession()
+			}
 			if err != nil {
-				fmt.Printf("Failed to get active session: %v\n", err)
+				fmt.Printf("Failed to get session: %v\n", err)
 				return
 			}
 			dbConn, err := db.Connect(sess.DBPath)
@@ -125,16 +131,17 @@ var sessionCmd = &cobra.Command{
 			}
 			defer dbConn.Close()
 
-			err = db.DeleteLogs(dbConn)
+			err = db.DeleteLogs(dbConn, sess.Name)
 			if err != nil {
 				fmt.Println("Error killing session's logs:", err)
 				return
 			}
-			err = session.KillSession()
+			err = session.KillSession(sess.Name)
 			if err != nil {
-				fmt.Println("Error killing current session:", err)
+				fmt.Println("Error killing session:", err)
 				return
 			}
+			fmt.Printf("Killed session: %s\n", sess.Name)
 		default:
 			fmt.Println("Unknown session command. Use 'create', 'attach', 'list', or 'kill'")
 		}
