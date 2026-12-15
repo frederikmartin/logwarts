@@ -74,6 +74,7 @@ var sessionCmd = &cobra.Command{
 			dbPath := fmt.Sprintf("%s/logwarts.duckdb", wd)
 			if err := session.CreateSession(args[1], dbPath); err != nil {
 				fmt.Println("Error creating session:", err)
+				return
 			}
 
 			dbConn, err := db.Connect(dbPath)

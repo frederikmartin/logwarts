@@ -18,6 +18,47 @@ func createTestSession(t *testing.T, name, dbPath string) {
 	}
 }
 
+func assertActiveSession(t *testing.T, want string) {
+	t.Helper()
+	active, err := GetActiveSession()
+	if err != nil {
+		t.Fatalf("GetActiveSession() error = %v", err)
+	}
+	if active.Name != want {
+		t.Errorf("active session = %q, want %q", active.Name, want)
+	}
+}
+
+func TestCreateSessionWithExistingNameKeepsActiveSession(t *testing.T) {
+	initTestSessions(t)
+	createTestSession(t, "first", "/data/first.duckdb")
+	createTestSession(t, "second", "/data/second.duckdb")
+
+	if err := CreateSession("First", "/data/other.duckdb"); err == nil {
+		t.Fatal("CreateSession() error = nil, want error")
+	}
+
+	assertActiveSession(t, "second")
+	sess, err := GetSession("first")
+	if err != nil {
+		t.Fatalf("GetSession() error = %v", err)
+	}
+	if sess.DBPath != "/data/first.duckdb" {
+		t.Errorf("DBPath = %q, want %q", sess.DBPath, "/data/first.duckdb")
+	}
+}
+
+func TestCreateSessionWithInvalidNameKeepsActiveSession(t *testing.T) {
+	initTestSessions(t)
+	createTestSession(t, "first", "/data/first.duckdb")
+
+	if err := CreateSession("", "/data/other.duckdb"); err == nil {
+		t.Fatal("CreateSession() error = nil, want error")
+	}
+
+	assertActiveSession(t, "first")
+}
+
 func TestGetSessionUsesSanitizedName(t *testing.T) {
 	initTestSessions(t)
 	createTestSession(t, "My-Sess", "/data/logwarts.duckdb")
@@ -51,13 +92,7 @@ func TestKillSessionKeepsOtherSessions(t *testing.T) {
 	if _, err := GetSession("first"); err == nil {
 		t.Error("GetSession(\"first\") error = nil, want error")
 	}
-	active, err := GetActiveSession()
-	if err != nil {
-		t.Fatalf("GetActiveSession() error = %v", err)
-	}
-	if active.Name != "second" {
-		t.Errorf("active session = %q, want %q", active.Name, "second")
-	}
+	assertActiveSession(t, "second")
 }
 
 func TestKillSessionNotFound(t *testing.T) {

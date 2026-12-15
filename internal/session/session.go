@@ -69,19 +69,40 @@ func CreateSession(name string, dbPath string) error {
 		return fmt.Errorf("sessionDB is not initialized. Please call Initialize() first")
 	}
 
-	inactivateSessionsQuery := `UPDATE sessions SET state = 'inactive' WHERE state = 'active'`
-	_, err := sessionDB.Exec(inactivateSessionsQuery)
-	if err != nil {
-		return fmt.Errorf("Failed to inactivate sessions: %v", err)
-	}
-
 	sessionName, err := SanitizeSessionName(name)
 	if err != nil {
 		return fmt.Errorf("Invalid session name: %v", err)
 	}
-	insertQuery := `INSERT INTO sessions (name, state, db_path) VALUES (?, 'active', ?)`
-	_, err = sessionDB.Exec(insertQuery, sessionName, dbPath)
+
+	tx, err := sessionDB.Begin()
 	if err != nil {
+		return fmt.Errorf("Failed to start transaction: %v", err)
+	}
+	defer tx.Rollback()
+
+	var exists bool
+	existsQuery := `SELECT EXISTS (SELECT 1 FROM sessions WHERE name = ?)`
+	err = tx.QueryRow(existsQuery, sessionName).Scan(&exists)
+	if err != nil {
+		return fmt.Errorf("Failed to check session name: %v", err)
+	}
+	if exists {
+		return fmt.Errorf("Session '%s' already exists. Use 'session attach %s' to switch to it", sessionName, sessionName)
+	}
+
+	inactivateSessionsQuery := `UPDATE sessions SET state = 'inactive' WHERE state = 'active'`
+	_, err = tx.Exec(inactivateSessionsQuery)
+	if err != nil {
+		return fmt.Errorf("Failed to inactivate sessions: %v", err)
+	}
+
+	insertQuery := `INSERT INTO sessions (name, state, db_path) VALUES (?, 'active', ?)`
+	_, err = tx.Exec(insertQuery, sessionName, dbPath)
+	if err != nil {
+		return fmt.Errorf("Failed to create session: %v", err)
+	}
+
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("Failed to create session: %v", err)
 	}
 	fmt.Printf("Session '%s' created successfully\n", sessionName)
