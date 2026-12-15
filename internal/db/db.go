@@ -63,7 +63,13 @@ func LogCount(db *sql.DB, sessionName string) (int64, error) {
 	return count, nil
 }
 
-func CreateLogTable(db *sql.DB, sessionName string) error {
+var processingTimeColumns = []string{
+	"request_processing_time",
+	"target_processing_time",
+	"response_processing_time",
+}
+
+func EnsureLogTable(db *sql.DB, sessionName string) error {
 	tableName := fmt.Sprintf("alb_logs_%s", sessionName)
 
 	query := fmt.Sprintf(`
@@ -73,9 +79,9 @@ func CreateLogTable(db *sql.DB, sessionName string) error {
 			elb VARCHAR,
 			client VARCHAR,
 			target VARCHAR,
-			request_processing_time FLOAT,
-			target_processing_time FLOAT,
-			response_processing_time FLOAT,
+			request_processing_time DOUBLE,
+			target_processing_time DOUBLE,
+			response_processing_time DOUBLE,
 			elb_status_code INTEGER,
 			target_status_code VARCHAR,
 			received_bytes BIGINT,
@@ -108,6 +114,25 @@ func CreateLogTable(db *sql.DB, sessionName string) error {
 		return fmt.Errorf("Failed to create log table: %v", err)
 	}
 
+	return upgradeProcessingTimeColumns(db, tableName)
+}
+
+func upgradeProcessingTimeColumns(db *sql.DB, tableName string) error {
+	typeQuery := `SELECT data_type FROM information_schema.columns WHERE table_name = ? AND column_name = ?`
+	for _, column := range processingTimeColumns {
+		var dataType string
+		if err := db.QueryRow(typeQuery, tableName, column).Scan(&dataType); err != nil {
+			return fmt.Errorf("Failed to read type of column %s: %v", column, err)
+		}
+		if dataType != "FLOAT" {
+			continue
+		}
+
+		query := fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s TYPE DOUBLE USING round(%s::DOUBLE, 3)`, tableName, column, column)
+		if _, err := db.Exec(query); err != nil {
+			return fmt.Errorf("Failed to change column %s to DOUBLE: %v", column, err)
+		}
+	}
 	return nil
 }
 
@@ -222,9 +247,9 @@ func GetFilteredStats(db *sql.DB, sessionName, filter string) (*sql.Rows, error)
 		DATE_TRUNC('minute', time) AS minute,
 		COUNT(*) AS requests,
 		COUNT(*) FILTER (WHERE target_processing_time < 0) AS no_target_response,
-		MIN(TRY_CAST(target_processing_time AS DOUBLE)) FILTER (WHERE target_processing_time >= 0) AS min_response_time,
-		MAX(TRY_CAST(target_processing_time AS DOUBLE)) FILTER (WHERE target_processing_time >= 0) AS max_response_time,
-		AVG(TRY_CAST(target_processing_time AS DOUBLE)) FILTER (WHERE target_processing_time >= 0) AS avg_response_time
+		MIN(target_processing_time) FILTER (WHERE target_processing_time >= 0) AS min_response_time,
+		MAX(target_processing_time) FILTER (WHERE target_processing_time >= 0) AS max_response_time,
+		AVG(target_processing_time) FILTER (WHERE target_processing_time >= 0) AS avg_response_time
 	FROM
 		%s
 	WHERE REGEXP_MATCHES(request, '%s')

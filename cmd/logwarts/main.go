@@ -99,7 +99,7 @@ var sessionCmd = &cobra.Command{
 				fmt.Printf("Session '%s' contains %d log rows from an earlier session with the same name. Use 'session kill %s' to delete them\n", sess.Name, count, sess.Name)
 			}
 
-			err = db.CreateLogTable(dbConn, sess.Name)
+			err = db.EnsureLogTable(dbConn, sess.Name)
 			if err != nil {
 				fmt.Printf("Failed to initialize log table: %v\n", err)
 				return
@@ -222,6 +222,11 @@ var importCmd = &cobra.Command{
 		}
 		defer dbConn.Close()
 
+		if err := db.EnsureLogTable(dbConn, sess.Name); err != nil {
+			fmt.Printf("Failed to prepare log table: %v\n", err)
+			return
+		}
+
 		importFiles(dbConn, sess.Name, files)
 	},
 }
@@ -286,6 +291,11 @@ var queryCmd = &cobra.Command{
 		}
 		defer dbConn.Close()
 
+		if err := db.EnsureLogTable(dbConn, sess.Name); err != nil {
+			fmt.Printf("Failed to prepare log table: %v\n", err)
+			os.Exit(1)
+		}
+
 		rows, err := db.ExecuteQuery(dbConn, sqlQuery)
 		if err != nil {
 			fmt.Printf("Failed to execute query: %v\n", err)
@@ -316,6 +326,11 @@ var statsCmd = &cobra.Command{
 			os.Exit(1)
 		}
 		defer dbConn.Close()
+
+		if err := db.EnsureLogTable(dbConn, sess.Name); err != nil {
+			fmt.Printf("Failed to prepare log table: %v\n", err)
+			os.Exit(1)
+		}
 
 		sanitizedFilter, err := sanitizeRegex(statsRequestFilter)
 		if err != nil {

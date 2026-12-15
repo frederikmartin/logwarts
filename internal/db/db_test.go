@@ -17,8 +17,8 @@ func setupImportTest(t *testing.T) *sql.DB {
 		t.Fatalf("Connect() error = %v", err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	if err := CreateLogTable(conn, "test"); err != nil {
-		t.Fatalf("CreateLogTable() error = %v", err)
+	if err := EnsureLogTable(conn, "test"); err != nil {
+		t.Fatalf("EnsureLogTable() error = %v", err)
 	}
 	return conn
 }
@@ -161,8 +161,8 @@ func TestImportLogFileImportsChangedFile(t *testing.T) {
 
 func TestImportLogFileTracksFilesPerSession(t *testing.T) {
 	conn := setupImportTest(t)
-	if err := CreateLogTable(conn, "other"); err != nil {
-		t.Fatalf("CreateLogTable() error = %v", err)
+	if err := EnsureLogTable(conn, "other"); err != nil {
+		t.Fatalf("EnsureLogTable() error = %v", err)
 	}
 	path := writeLogFile(t, sampleLines(t))
 
@@ -187,8 +187,8 @@ func TestImportLogFileFailureIsNotRecorded(t *testing.T) {
 	if _, err := ImportLogFile(conn, "test", path); err == nil {
 		t.Fatal("ImportLogFile() without log table: error = nil, want error")
 	}
-	if err := CreateLogTable(conn, "test"); err != nil {
-		t.Fatalf("CreateLogTable() error = %v", err)
+	if err := EnsureLogTable(conn, "test"); err != nil {
+		t.Fatalf("EnsureLogTable() error = %v", err)
 	}
 
 	if !importFile(t, conn, "test", path) {
@@ -212,8 +212,8 @@ func TestDeleteLogsAllowsReimport(t *testing.T) {
 	if err := DeleteLogs(conn, "test"); err != nil {
 		t.Fatalf("DeleteLogs() error = %v", err)
 	}
-	if err := CreateLogTable(conn, "test"); err != nil {
-		t.Fatalf("CreateLogTable() error = %v", err)
+	if err := EnsureLogTable(conn, "test"); err != nil {
+		t.Fatalf("EnsureLogTable() error = %v", err)
 	}
 
 	if !importFile(t, conn, "test", path) {
@@ -226,8 +226,8 @@ func TestDeleteLogsAllowsReimport(t *testing.T) {
 
 func TestDeleteLogsKeepsOtherSessions(t *testing.T) {
 	conn := setupImportTest(t)
-	if err := CreateLogTable(conn, "other"); err != nil {
-		t.Fatalf("CreateLogTable() error = %v", err)
+	if err := EnsureLogTable(conn, "other"); err != nil {
+		t.Fatalf("EnsureLogTable() error = %v", err)
 	}
 	path := writeLogFile(t, sampleLines(t))
 	importFile(t, conn, "test", path)
@@ -344,6 +344,62 @@ func TestGetFilteredStatsIgnoresMissingTargetResponse(t *testing.T) {
 	}
 	if second.min.Valid || second.max.Valid || second.avg.Valid {
 		t.Errorf("second minute times = %v, %v, %v, want NULL", second.min, second.max, second.avg)
+	}
+}
+
+func firstProcessingTimes(t *testing.T, conn *sql.DB) [3]float64 {
+	t.Helper()
+	var times [3]float64
+	query := `SELECT request_processing_time::DOUBLE, target_processing_time::DOUBLE, response_processing_time::DOUBLE FROM alb_logs_test ORDER BY time LIMIT 1`
+	if err := conn.QueryRow(query).Scan(&times[0], &times[1], &times[2]); err != nil {
+		t.Fatalf("read processing times error = %v", err)
+	}
+	return times
+}
+
+func TestImportLogFileStoresExactProcessingTimes(t *testing.T) {
+	conn := setupImportTest(t)
+
+	importFile(t, conn, "test", writeLogFile(t, sampleLines(t)[:1]))
+
+	want := [3]float64{0.001, 0.002, 0.001}
+	if got := firstProcessingTimes(t, conn); got != want {
+		t.Errorf("processing times = %v, want %v", got, want)
+	}
+}
+
+func TestEnsureLogTableUpgradesFloatColumns(t *testing.T) {
+	conn := setupImportTest(t)
+	for _, column := range processingTimeColumns {
+		if _, err := conn.Exec("ALTER TABLE alb_logs_test ALTER COLUMN " + column + " TYPE FLOAT"); err != nil {
+			t.Fatalf("set column %s to FLOAT error = %v", column, err)
+		}
+	}
+	importFile(t, conn, "test", writeLogFile(t, sampleLines(t)))
+	want := [3]float64{0.001, 0.002, 0.001}
+	if got := firstProcessingTimes(t, conn); got == want {
+		t.Fatalf("FLOAT columns gave exact values %v, want rounding noise before the upgrade", got)
+	}
+
+	if err := EnsureLogTable(conn, "test"); err != nil {
+		t.Fatalf("EnsureLogTable() error = %v", err)
+	}
+
+	for _, column := range processingTimeColumns {
+		var dataType string
+		query := `SELECT data_type FROM information_schema.columns WHERE table_name = 'alb_logs_test' AND column_name = ?`
+		if err := conn.QueryRow(query, column).Scan(&dataType); err != nil {
+			t.Fatalf("read type of %s error = %v", column, err)
+		}
+		if dataType != "DOUBLE" {
+			t.Errorf("type of %s = %s, want DOUBLE", column, dataType)
+		}
+	}
+	if got := firstProcessingTimes(t, conn); got != want {
+		t.Errorf("processing times = %v, want %v", got, want)
+	}
+	if got := countRows(t, conn, "true"); got != 20 {
+		t.Errorf("rows = %d, want 20", got)
 	}
 }
 
