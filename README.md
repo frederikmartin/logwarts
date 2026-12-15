@@ -105,7 +105,7 @@ The response times use `target_processing_time`. AWS writes `-1` in this field w
 
 ### Examples
 
-See [AWS docs](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-access-logs.html) for available columns to filter by.
+Run `logwarts fields list` to see the available columns and their types. See [AWS docs](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-access-logs.html) for the meaning of each column.
 
 ```bash
 logwarts query "SELECT type, time, elb, request, target_processing_time, user_agent FROM alb_logs WHERE target_status_code = 200 LIMIT 5"

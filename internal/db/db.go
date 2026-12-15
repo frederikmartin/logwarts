@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"strings"
 
 	_ "github.com/duckdb/duckdb-go/v2"
 )
@@ -63,74 +64,132 @@ func LogCount(db *sql.DB, sessionName string) (int64, error) {
 	return count, nil
 }
 
-var processingTimeColumns = []string{
-	"request_processing_time",
-	"target_processing_time",
-	"response_processing_time",
+type Field struct {
+	Name string
+	Type string
+}
+
+var LogFields = []Field{
+	{"type", "VARCHAR"},
+	{"time", "TIMESTAMP"},
+	{"elb", "VARCHAR"},
+	{"client", "VARCHAR"},
+	{"target", "VARCHAR"},
+	{"request_processing_time", "DOUBLE"},
+	{"target_processing_time", "DOUBLE"},
+	{"response_processing_time", "DOUBLE"},
+	{"elb_status_code", "INTEGER"},
+	{"target_status_code", "VARCHAR"},
+	{"received_bytes", "BIGINT"},
+	{"sent_bytes", "BIGINT"},
+	{"request", "VARCHAR"},
+	{"user_agent", "VARCHAR"},
+	{"ssl_cipher", "VARCHAR"},
+	{"ssl_protocol", "VARCHAR"},
+	{"target_group_arn", "VARCHAR"},
+	{"trace_id", "VARCHAR"},
+	{"domain_name", "VARCHAR"},
+	{"chosen_cert_arn", "VARCHAR"},
+	{"matched_rule_priority", "VARCHAR"},
+	{"request_creation_time", "TIMESTAMP"},
+	{"actions_executed", "VARCHAR"},
+	{"redirect_url", "VARCHAR"},
+	{"error_reason", "VARCHAR"},
+	{"target_port_list", "VARCHAR"},
+	{"target_status_code_list", "VARCHAR"},
+	{"classification", "VARCHAR"},
+	{"classification_reason", "VARCHAR"},
+	{"conn_trace_id", "VARCHAR"},
+	{"transformed_host", "VARCHAR"},
+	{"transformed_uri", "VARCHAR"},
+	{"request_transform_status", "VARCHAR"},
+	{"ip_address", "VARCHAR"},
+	{"target_error_code", "VARCHAR"},
+	{"elb_error_code", "VARCHAR"},
+}
+
+var legacyColumnNames = []struct {
+	old string
+	new string
+}{
+	{"unkown_field_1", "transformed_host"},
+	{"unkown_field_2", "transformed_uri"},
+	{"unkown_field_3", "request_transform_status"},
+}
+
+func logFieldNames() string {
+	names := make([]string, len(LogFields))
+	for i, field := range LogFields {
+		names[i] = field.Name
+	}
+	return strings.Join(names, ", ")
 }
 
 func EnsureLogTable(db *sql.DB, sessionName string) error {
 	tableName := fmt.Sprintf("alb_logs_%s", sessionName)
 
-	query := fmt.Sprintf(`
-		CREATE TABLE IF NOT EXISTS %s (
-			type VARCHAR,
-			time TIMESTAMP,
-			elb VARCHAR,
-			client VARCHAR,
-			target VARCHAR,
-			request_processing_time DOUBLE,
-			target_processing_time DOUBLE,
-			response_processing_time DOUBLE,
-			elb_status_code INTEGER,
-			target_status_code VARCHAR,
-			received_bytes BIGINT,
-			sent_bytes BIGINT,
-			request VARCHAR,
-			user_agent VARCHAR,
-			ssl_cipher VARCHAR,
-			ssl_protocol VARCHAR,
-			target_group_arn VARCHAR,
-			trace_id VARCHAR,
-			domain_name VARCHAR,
-			chosen_cert_arn VARCHAR,
-			matched_rule_priority VARCHAR,
-			request_creation_time TIMESTAMP,
-			actions_executed VARCHAR,
-			redirect_url VARCHAR,
-			error_reason VARCHAR,
-			target_port_list VARCHAR,
-			target_status_code_list VARCHAR,
-			classification VARCHAR,
-			classification_reason VARCHAR,
-			conn_trace_id VARCHAR,
-			transformed_host VARCHAR,
-			transformed_uri VARCHAR,
-			request_transform_status VARCHAR,
-		);
-	`, tableName)
-	_, err := db.Exec(query)
-	if err != nil {
+	columns := make([]string, len(LogFields))
+	for i, field := range LogFields {
+		columns[i] = field.Name + " " + field.Type
+	}
+	query := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (%s)`, tableName, strings.Join(columns, ", "))
+	if _, err := db.Exec(query); err != nil {
 		return fmt.Errorf("Failed to create log table: %v", err)
 	}
 
-	return upgradeProcessingTimeColumns(db, tableName)
+	return upgradeLogTable(db, tableName)
 }
 
-func upgradeProcessingTimeColumns(db *sql.DB, tableName string) error {
-	typeQuery := `SELECT data_type FROM information_schema.columns WHERE table_name = ? AND column_name = ?`
-	for _, column := range processingTimeColumns {
-		var dataType string
-		if err := db.QueryRow(typeQuery, tableName, column).Scan(&dataType); err != nil {
-			return fmt.Errorf("Failed to read type of column %s: %v", column, err)
+func tableColumnTypes(db *sql.DB, tableName string) (map[string]string, error) {
+	rows, err := db.Query(`SELECT column_name, data_type FROM information_schema.columns WHERE table_name = ?`, tableName)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	columns := make(map[string]string)
+	for rows.Next() {
+		var name, dataType string
+		if err := rows.Scan(&name, &dataType); err != nil {
+			return nil, err
 		}
-		if dataType != "FLOAT" {
+		columns[name] = dataType
+	}
+	return columns, rows.Err()
+}
+
+func upgradeLogTable(db *sql.DB, tableName string) error {
+	columns, err := tableColumnTypes(db, tableName)
+	if err != nil {
+		return fmt.Errorf("Failed to read columns of log table: %v", err)
+	}
+
+	for _, rename := range legacyColumnNames {
+		dataType, hasOld := columns[rename.old]
+		if _, hasNew := columns[rename.new]; !hasOld || hasNew {
 			continue
 		}
-
-		query := fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s TYPE DOUBLE USING round(%s::DOUBLE, 3)`, tableName, column, column)
+		query := fmt.Sprintf(`ALTER TABLE %s RENAME COLUMN %s TO %s`, tableName, rename.old, rename.new)
 		if _, err := db.Exec(query); err != nil {
-			return fmt.Errorf("Failed to change column %s to DOUBLE: %v", column, err)
+			return fmt.Errorf("Failed to rename column %s to %s: %v", rename.old, rename.new, err)
+		}
+		delete(columns, rename.old)
+		columns[rename.new] = dataType
+	}
+
+	for _, field := range LogFields {
+		dataType, exists := columns[field.Name]
+		var query string
+		switch {
+		case !exists:
+			query = fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, tableName, field.Name, field.Type)
+		case dataType == "FLOAT" && field.Type == "DOUBLE":
+			query = fmt.Sprintf(`ALTER TABLE %s ALTER COLUMN %s TYPE DOUBLE USING round(%s::DOUBLE, 3)`, tableName, field.Name, field.Name)
+		default:
+			continue
+		}
+		if _, err := db.Exec(query); err != nil {
+			return fmt.Errorf("Failed to upgrade column %s: %v", field.Name, err)
 		}
 	}
 	return nil
@@ -178,7 +237,7 @@ func ImportLogFile(db *sql.DB, sessionName, logFilePath string) (bool, error) {
 
 	tableName := fmt.Sprintf("alb_logs_%s", sessionName)
 	query := fmt.Sprintf(`
-		COPY %s FROM '%s' (
+		COPY %s (%s) FROM '%s' (
 			DELIMITER ' ',
 			HEADER FALSE,
 			QUOTE '"',
@@ -190,7 +249,7 @@ func ImportLogFile(db *sql.DB, sessionName, logFilePath string) (bool, error) {
 			AUTO_DETECT FALSE,
 			STRICT_MODE FALSE
 		);
-	`, tableName, logFilePath)
+	`, tableName, logFieldNames(), logFilePath)
 	result, err := tx.Exec(query)
 	if err != nil {
 		return false, fmt.Errorf("Failed to import log file: %v", err)

@@ -68,14 +68,50 @@ func countRows(t *testing.T, conn *sql.DB, where string) int {
 	return queryInt(t, conn, "SELECT count(*) FROM alb_logs_test WHERE "+where)
 }
 
+const alignedFields = "request_transform_status = 'TransformSuccess' AND conn_trace_id LIKE 'TID_%'"
+
+func createRawTable(t *testing.T, conn *sql.DB, fields []Field, extraColumns ...string) {
+	t.Helper()
+	columns := append([]string{}, extraColumns...)
+	for _, field := range fields {
+		columns = append(columns, field.Name+" "+field.Type)
+	}
+	if _, err := conn.Exec("CREATE TABLE alb_logs_test (" + strings.Join(columns, ", ") + ")"); err != nil {
+		t.Fatalf("create raw table error = %v", err)
+	}
+}
+
+func assertLogColumns(t *testing.T, conn *sql.DB) {
+	t.Helper()
+	rows, err := conn.Query(`SELECT column_name FROM information_schema.columns WHERE table_name = 'alb_logs_test' ORDER BY ordinal_position`)
+	if err != nil {
+		t.Fatalf("read columns error = %v", err)
+	}
+	defer rows.Close()
+
+	var got []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan column error = %v", err)
+		}
+		got = append(got, name)
+	}
+	want := strings.Split(logFieldNames(), ", ")
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("columns = %v, want %v", got, want)
+	}
+}
+
 func TestImportLogFileWithAppendedFields(t *testing.T) {
 	tests := []struct {
-		name   string
-		suffix string
+		name          string
+		suffix        string
+		withIPAddress int
 	}{
-		{"known fields only", ""},
-		{"three new fields", " 10.0.0.1 - -"},
-		{"four new fields", ` 10.0.0.1 - - "future"`},
+		{"older fields only", "", 0},
+		{"all known fields", " 10.0.0.1 0x8 -", 20},
+		{"one unknown field", ` 10.0.0.1 0x8 - "future"`, 20},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -90,9 +126,12 @@ func TestImportLogFileWithAppendedFields(t *testing.T) {
 			if got := countRows(t, conn, "true"); got != 20 {
 				t.Errorf("rows = %d, want 20", got)
 			}
-			aligned := "request_transform_status = 'TransformSuccess' AND conn_trace_id LIKE 'TID_%'"
-			if got := countRows(t, conn, aligned); got != 20 {
+			if got := countRows(t, conn, alignedFields); got != 20 {
 				t.Errorf("rows with aligned fields = %d, want 20", got)
+			}
+			newFields := "ip_address = '10.0.0.1' AND target_error_code = '0x8' AND elb_error_code IS NULL"
+			if got := countRows(t, conn, newFields); got != tt.withIPAddress {
+				t.Errorf("rows with new fields = %d, want %d", got, tt.withIPAddress)
 			}
 		})
 	}
@@ -368,8 +407,74 @@ func TestImportLogFileStoresExactProcessingTimes(t *testing.T) {
 	}
 }
 
+func TestEnsureLogTableAddsMissingColumns(t *testing.T) {
+	conn, err := Connect("")
+	if err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	defer conn.Close()
+	createRawTable(t, conn, LogFields[:30])
+
+	if err := EnsureLogTable(conn, "test"); err != nil {
+		t.Fatalf("EnsureLogTable() error = %v", err)
+	}
+
+	assertLogColumns(t, conn)
+	lines := sampleLines(t)
+	for i := range lines {
+		lines[i] += " 10.0.0.1 - -"
+	}
+	importFile(t, conn, "test", writeLogFile(t, lines))
+	if got := countRows(t, conn, alignedFields+" AND ip_address = '10.0.0.1'"); got != 20 {
+		t.Errorf("rows with aligned fields = %d, want 20", got)
+	}
+}
+
+func TestEnsureLogTableRenamesUnknownFields(t *testing.T) {
+	conn, err := Connect("")
+	if err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	defer conn.Close()
+	createRawTable(t, conn, append(LogFields[:30:30],
+		Field{"unkown_field_1", "VARCHAR"},
+		Field{"unkown_field_2", "VARCHAR"},
+		Field{"unkown_field_3", "VARCHAR"},
+	))
+	insert := `INSERT INTO alb_logs_test (type, unkown_field_1, unkown_field_2, unkown_field_3) VALUES ('http', 'm.example.com', '/new', 'TransformSuccess')`
+	if _, err := conn.Exec(insert); err != nil {
+		t.Fatalf("insert error = %v", err)
+	}
+
+	if err := EnsureLogTable(conn, "test"); err != nil {
+		t.Fatalf("EnsureLogTable() error = %v", err)
+	}
+
+	assertLogColumns(t, conn)
+	renamed := "transformed_host = 'm.example.com' AND transformed_uri = '/new' AND request_transform_status = 'TransformSuccess'"
+	if got := countRows(t, conn, renamed); got != 1 {
+		t.Errorf("rows with renamed fields = %d, want 1", got)
+	}
+}
+
+func TestImportLogFileIntoTableWithExtraColumn(t *testing.T) {
+	conn, err := Connect("")
+	if err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	defer conn.Close()
+	createRawTable(t, conn, LogFields, "note VARCHAR")
+
+	importFile(t, conn, "test", writeLogFile(t, sampleLines(t)))
+
+	if got := countRows(t, conn, alignedFields+" AND note IS NULL"); got != 20 {
+		t.Errorf("rows with aligned fields = %d, want 20", got)
+	}
+}
+
 func TestEnsureLogTableUpgradesFloatColumns(t *testing.T) {
 	conn := setupImportTest(t)
+	processingTimeColumns := []string{"request_processing_time", "target_processing_time", "response_processing_time"}
 	for _, column := range processingTimeColumns {
 		if _, err := conn.Exec("ALTER TABLE alb_logs_test ALTER COLUMN " + column + " TYPE FLOAT"); err != nil {
 			t.Fatalf("set column %s to FLOAT error = %v", column, err)
