@@ -6,28 +6,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/frederikmartin/logwarts/internal/session"
 )
 
 func setupImportTest(t *testing.T) *sql.DB {
 	t.Helper()
-	t.Setenv("TMPDIR", t.TempDir())
-	if err := session.Init(); err != nil {
-		t.Fatalf("session.Init() error = %v", err)
-	}
-	t.Cleanup(func() { session.Close() })
-	if err := session.CreateSession("test", "unused.duckdb"); err != nil {
-		t.Fatalf("session.CreateSession() error = %v", err)
-	}
-
 	conn, err := Connect("")
 	if err != nil {
 		t.Fatalf("Connect() error = %v", err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	if err := InitializeLogTable(conn); err != nil {
-		t.Fatalf("InitializeLogTable() error = %v", err)
+	if err := createLogTable(conn, "test"); err != nil {
+		t.Fatalf("createLogTable() error = %v", err)
 	}
 	return conn
 }
@@ -54,13 +43,27 @@ func writeLogFile(t *testing.T, lines []string) string {
 	return path
 }
 
-func countRows(t *testing.T, conn *sql.DB, where string) int {
+func importFile(t *testing.T, conn *sql.DB, sessionName, path string) bool {
+	t.Helper()
+	imported, err := ImportLogFile(conn, sessionName, path)
+	if err != nil {
+		t.Fatalf("ImportLogFile(%q) error = %v", sessionName, err)
+	}
+	return imported
+}
+
+func queryInt(t *testing.T, conn *sql.DB, query string, args ...any) int {
 	t.Helper()
 	var n int
-	if err := conn.QueryRow("SELECT count(*) FROM alb_logs_test WHERE " + where).Scan(&n); err != nil {
-		t.Fatalf("count rows error = %v", err)
+	if err := conn.QueryRow(query, args...).Scan(&n); err != nil {
+		t.Fatalf("query %q error = %v", query, err)
 	}
 	return n
+}
+
+func countRows(t *testing.T, conn *sql.DB, where string) int {
+	t.Helper()
+	return queryInt(t, conn, "SELECT count(*) FROM alb_logs_test WHERE "+where)
 }
 
 func TestImportLogFileWithAppendedFields(t *testing.T) {
@@ -80,9 +83,7 @@ func TestImportLogFileWithAppendedFields(t *testing.T) {
 				lines[i] += tt.suffix
 			}
 
-			if err := ImportLogFile(conn, writeLogFile(t, lines)); err != nil {
-				t.Fatalf("ImportLogFile() error = %v", err)
-			}
+			importFile(t, conn, "test", writeLogFile(t, lines))
 
 			if got := countRows(t, conn, "true"); got != 20 {
 				t.Errorf("rows = %d, want 20", got)
@@ -99,9 +100,7 @@ func TestImportLogFileWithMissingFields(t *testing.T) {
 	conn := setupImportTest(t)
 	line := "http 2018-11-30T22:24:10.186641Z app/my-loadbalancer/50dc6c495c0c9188 203.0.113.10:54321 10.0.0.55:80 0.001 0.002 0.001 200 200 50 500"
 
-	if err := ImportLogFile(conn, writeLogFile(t, []string{line})); err != nil {
-		t.Fatalf("ImportLogFile() error = %v", err)
-	}
+	importFile(t, conn, "test", writeLogFile(t, []string{line}))
 
 	if got := countRows(t, conn, "sent_bytes = 500 AND request IS NULL"); got != 1 {
 		t.Errorf("rows padded with NULL = %d, want 1", got)
@@ -113,51 +112,148 @@ func TestImportLogFileSkipsInvalidLines(t *testing.T) {
 	lines := sampleLines(t)
 	lines = append([]string{"garbage line", "http not-a-time"}, lines...)
 
-	if err := ImportLogFile(conn, writeLogFile(t, lines)); err != nil {
-		t.Fatalf("ImportLogFile() error = %v", err)
-	}
+	importFile(t, conn, "test", writeLogFile(t, lines))
 
 	if got := countRows(t, conn, "true"); got != 20 {
 		t.Errorf("rows = %d, want 20", got)
 	}
 }
 
-func TestDeleteLogsDropsOnlyNamedTable(t *testing.T) {
+func TestImportLogFileSkipsImportedFile(t *testing.T) {
+	conn := setupImportTest(t)
+	path := writeLogFile(t, sampleLines(t))
+	copyPath := writeLogFile(t, sampleLines(t))
+
+	if !importFile(t, conn, "test", path) {
+		t.Error("first import: imported = false, want true")
+	}
+	if importFile(t, conn, "test", path) {
+		t.Error("second import: imported = true, want false")
+	}
+	if importFile(t, conn, "test", copyPath) {
+		t.Error("import of copy: imported = true, want false")
+	}
+
+	if got := countRows(t, conn, "true"); got != 20 {
+		t.Errorf("rows = %d, want 20", got)
+	}
+	recorded := queryInt(t, conn, "SELECT sum(row_count) FROM logwarts_imports WHERE session = 'test'")
+	if recorded != 20 {
+		t.Errorf("recorded row_count = %d, want 20", recorded)
+	}
+}
+
+func TestImportLogFileImportsChangedFile(t *testing.T) {
+	conn := setupImportTest(t)
+	lines := sampleLines(t)
+
+	importFile(t, conn, "test", writeLogFile(t, lines))
+	if !importFile(t, conn, "test", writeLogFile(t, lines[:1])) {
+		t.Error("import of other content: imported = false, want true")
+	}
+
+	if got := countRows(t, conn, "true"); got != 21 {
+		t.Errorf("rows = %d, want 21", got)
+	}
+}
+
+func TestImportLogFileTracksFilesPerSession(t *testing.T) {
+	conn := setupImportTest(t)
+	if err := createLogTable(conn, "other"); err != nil {
+		t.Fatalf("createLogTable() error = %v", err)
+	}
+	path := writeLogFile(t, sampleLines(t))
+
+	importFile(t, conn, "test", path)
+	if !importFile(t, conn, "other", path) {
+		t.Error("import into other session: imported = false, want true")
+	}
+
+	if got := queryInt(t, conn, "SELECT count(*) FROM alb_logs_other"); got != 20 {
+		t.Errorf("rows in other session = %d, want 20", got)
+	}
+}
+
+func TestImportLogFileFailureIsNotRecorded(t *testing.T) {
 	conn, err := Connect("")
 	if err != nil {
 		t.Fatalf("Connect() error = %v", err)
 	}
 	defer conn.Close()
+	path := writeLogFile(t, sampleLines(t))
 
-	for _, name := range []string{"alb_logs_first", "alb_logs_second"} {
-		if _, err := conn.Exec("CREATE TABLE " + name + " (type VARCHAR)"); err != nil {
-			t.Fatalf("CREATE TABLE %s error = %v", name, err)
-		}
+	if _, err := ImportLogFile(conn, "test", path); err == nil {
+		t.Fatal("ImportLogFile() without log table: error = nil, want error")
+	}
+	if err := createLogTable(conn, "test"); err != nil {
+		t.Fatalf("createLogTable() error = %v", err)
 	}
 
-	if err := DeleteLogs(conn, "first"); err != nil {
+	if !importFile(t, conn, "test", path) {
+		t.Error("import after failure: imported = false, want true")
+	}
+}
+
+func TestImportLogFileMissingFile(t *testing.T) {
+	conn := setupImportTest(t)
+
+	if _, err := ImportLogFile(conn, "test", filepath.Join(t.TempDir(), "missing.log")); err == nil {
+		t.Error("ImportLogFile() error = nil, want error")
+	}
+}
+
+func TestDeleteLogsAllowsReimport(t *testing.T) {
+	conn := setupImportTest(t)
+	path := writeLogFile(t, sampleLines(t))
+	importFile(t, conn, "test", path)
+
+	if err := DeleteLogs(conn, "test"); err != nil {
+		t.Fatalf("DeleteLogs() error = %v", err)
+	}
+	if err := createLogTable(conn, "test"); err != nil {
+		t.Fatalf("createLogTable() error = %v", err)
+	}
+
+	if !importFile(t, conn, "test", path) {
+		t.Error("import after DeleteLogs: imported = false, want true")
+	}
+	if got := countRows(t, conn, "true"); got != 20 {
+		t.Errorf("rows = %d, want 20", got)
+	}
+}
+
+func TestDeleteLogsKeepsOtherSessions(t *testing.T) {
+	conn := setupImportTest(t)
+	if err := createLogTable(conn, "other"); err != nil {
+		t.Fatalf("createLogTable() error = %v", err)
+	}
+	path := writeLogFile(t, sampleLines(t))
+	importFile(t, conn, "test", path)
+	importFile(t, conn, "other", path)
+
+	if err := DeleteLogs(conn, "test"); err != nil {
 		t.Fatalf("DeleteLogs() error = %v", err)
 	}
 
-	rows, err := conn.Query("SELECT table_name FROM information_schema.tables ORDER BY table_name")
-	if err != nil {
-		t.Fatalf("list tables error = %v", err)
+	tables := queryInt(t, conn, "SELECT count(*) FROM information_schema.tables WHERE table_name = 'alb_logs_test'")
+	if tables != 0 {
+		t.Errorf("alb_logs_test tables = %d, want 0", tables)
 	}
-	defer rows.Close()
+	if got := queryInt(t, conn, "SELECT count(*) FROM alb_logs_other"); got != 20 {
+		t.Errorf("rows in other session = %d, want 20", got)
+	}
+	if got := queryInt(t, conn, "SELECT count(*) FROM logwarts_imports WHERE session = 'test'"); got != 0 {
+		t.Errorf("import records of deleted session = %d, want 0", got)
+	}
+	if got := queryInt(t, conn, "SELECT count(*) FROM logwarts_imports WHERE session = 'other'"); got != 1 {
+		t.Errorf("import records of other session = %d, want 1", got)
+	}
+}
 
-	var tables []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			t.Fatalf("scan error = %v", err)
-		}
-		tables = append(tables, name)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("rows error = %v", err)
-	}
+func TestDeleteLogsWithoutImports(t *testing.T) {
+	conn := setupImportTest(t)
 
-	if len(tables) != 1 || tables[0] != "alb_logs_second" {
-		t.Errorf("tables = %v, want [alb_logs_second]", tables)
+	if err := DeleteLogs(conn, "test"); err != nil {
+		t.Fatalf("DeleteLogs() error = %v", err)
 	}
 }

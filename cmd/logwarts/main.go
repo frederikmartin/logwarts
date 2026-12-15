@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -153,6 +154,7 @@ var importCmd = &cobra.Command{
 	Use:   "import [log file]",
 	Short: "Import ALB logs",
 	Run: func(cmd *cobra.Command, args []string) {
+		var files []string
 		if source == "s3" {
 			if bucket == "" || prefix == "" || downloadDir == "" {
 				fmt.Println("Bucket, prefix, and download-dir are required flags for importing from S3")
@@ -171,42 +173,12 @@ var importCmd = &cobra.Command{
 				return
 			}
 
-			sess, err := session.GetActiveSession()
-			if err != nil {
-				fmt.Printf("Failed to get active session: %v\n", err)
-				return
-			}
-			dbConn, err := db.Connect(sess.DBPath)
-			if err != nil {
-				fmt.Printf("Failed to connect to db: %v\n", err)
-				return
-			}
-			defer dbConn.Close()
-
-			files, err := os.ReadDir(downloadDir)
+			files, err = listLogFiles(downloadDir)
 			if err != nil {
 				fmt.Printf("Failed to read download directory: %v\n", err)
 				return
 			}
-			fileCount := 0
-			for _, file := range files {
-				if !file.IsDir() && (strings.HasSuffix(file.Name(), ".log") || strings.HasSuffix(file.Name(), ".log.gz")) {
-					fileCount++
-				}
-			}
-
-			bar := progressbar.Default(int64(fileCount), "Importing logs from S3")
-			err = db.ImportDirectoryLogs(dbConn, downloadDir, func(current, total int) {
-				bar.Set(current)
-			})
-			if err != nil {
-				fmt.Printf("\nFailed to import logs from directory: %v\n", err)
-				return
-			}
-			fmt.Printf("\nSuccessfully imported %d file(s) from S3 to db\n", fileCount)
-
 		} else if source == "local" {
-			var files []string
 			s := bufio.NewScanner(os.Stdin)
 			for s.Scan() {
 				filename := strings.TrimSpace(s.Text())
@@ -218,37 +190,59 @@ var importCmd = &cobra.Command{
 				fmt.Fprintf(os.Stderr, "Error reading from stdin: %v\n", err)
 				os.Exit(1)
 			}
-
-			sess, err := session.GetActiveSession()
-			if err != nil {
-				fmt.Printf("Failed to get active session: %v\n", err)
-				return
-			}
-			dbConn, err := db.Connect(sess.DBPath)
-			if err != nil {
-				fmt.Printf("Failed to connect to db: %v\n", err)
-				return
-			}
-			defer dbConn.Close()
-
-			bar := progressbar.Default(int64(len(files)), "Importing logs")
-			successCount := 0
-			for _, filePath := range files {
-				err := db.ImportLogFile(dbConn, filePath)
-				if err != nil {
-					fmt.Printf("\nFailed to import file '%s': %v\n", filePath, err)
-					bar.Add(1)
-					continue
-				}
-				successCount++
-				bar.Add(1)
-			}
-			fmt.Printf("\nSuccessfully imported %d/%d file(s)\n", successCount, len(files))
-
 		} else {
 			fmt.Println("Invalid source specified. Use 's3' or 'local'.")
+			return
 		}
+
+		sess, err := session.GetActiveSession()
+		if err != nil {
+			fmt.Printf("Failed to get active session: %v\n", err)
+			return
+		}
+		dbConn, err := db.Connect(sess.DBPath)
+		if err != nil {
+			fmt.Printf("Failed to connect to db: %v\n", err)
+			return
+		}
+		defer dbConn.Close()
+
+		importFiles(dbConn, sess.Name, files)
 	},
+}
+
+func listLogFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	var files []string
+	for _, entry := range entries {
+		if !entry.IsDir() && (strings.HasSuffix(entry.Name(), ".log") || strings.HasSuffix(entry.Name(), ".log.gz")) {
+			files = append(files, filepath.Join(dir, entry.Name()))
+		}
+	}
+	return files, nil
+}
+
+func importFiles(dbConn *sql.DB, sessionName string, files []string) {
+	bar := progressbar.Default(int64(len(files)), "Importing logs")
+	importedCount, skippedCount, failedCount := 0, 0, 0
+	for _, filePath := range files {
+		imported, err := db.ImportLogFile(dbConn, sessionName, filePath)
+		bar.Add(1)
+		switch {
+		case err != nil:
+			fmt.Printf("\nFailed to import file '%s': %v\n", filePath, err)
+			failedCount++
+		case imported:
+			importedCount++
+		default:
+			skippedCount++
+		}
+	}
+	fmt.Printf("\nImported %d/%d file(s), %d already imported, %d failed\n", importedCount, len(files), skippedCount, failedCount)
 }
 
 var queryCmd = &cobra.Command{

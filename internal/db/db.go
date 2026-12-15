@@ -1,12 +1,13 @@
 package db
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
-	"path/filepath"
 	"runtime"
-	"strings"
 
 	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/frederikmartin/logwarts/internal/session"
@@ -33,12 +34,27 @@ func configure(db *sql.DB, threads int) error {
 	return nil
 }
 
+const importsTableQuery = `
+	CREATE TABLE IF NOT EXISTS logwarts_imports (
+		session VARCHAR NOT NULL,
+		file_hash VARCHAR NOT NULL,
+		file_path VARCHAR NOT NULL,
+		row_count BIGINT NOT NULL,
+		imported_at TIMESTAMPTZ NOT NULL DEFAULT current_timestamp,
+		PRIMARY KEY (session, file_hash)
+	);
+`
+
 func InitializeLogTable(db *sql.DB) error {
 	activeSessions, err := session.GetActiveSession()
 	if err != nil {
 		return fmt.Errorf("Failed to get active session for import: %v", err)
 	}
-	tableName := fmt.Sprintf("alb_logs_%s", activeSessions.Name)
+	return createLogTable(db, activeSessions.Name)
+}
+
+func createLogTable(db *sql.DB, sessionName string) error {
+	tableName := fmt.Sprintf("alb_logs_%s", sessionName)
 
 	query := fmt.Sprintf(`
 		CREATE TABLE IF NOT EXISTS %s (
@@ -77,7 +93,7 @@ func InitializeLogTable(db *sql.DB) error {
 			request_transform_status VARCHAR,
 		);
 	`, tableName)
-	_, err = db.Exec(query)
+	_, err := db.Exec(query)
 	if err != nil {
 		return fmt.Errorf("Failed to create log table: %v", err)
 	}
@@ -85,13 +101,47 @@ func InitializeLogTable(db *sql.DB) error {
 	return nil
 }
 
-func ImportLogFile(db *sql.DB, logFilePath string) error {
-	activeSessions, err := session.GetActiveSession()
+func hashFile(path string) (string, error) {
+	file, err := os.Open(path)
 	if err != nil {
-		return fmt.Errorf("Failed to get active session for import: %v", err)
+		return "", err
 	}
-	tableName := fmt.Sprintf("alb_logs_%s", activeSessions.Name)
+	defer file.Close()
 
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+func ImportLogFile(db *sql.DB, sessionName, logFilePath string) (bool, error) {
+	fileHash, err := hashFile(logFilePath)
+	if err != nil {
+		return false, fmt.Errorf("Failed to read log file: %v", err)
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return false, fmt.Errorf("Failed to start transaction: %v", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(importsTableQuery); err != nil {
+		return false, fmt.Errorf("Failed to create imports table: %v", err)
+	}
+
+	var exists bool
+	existsQuery := `SELECT EXISTS (SELECT 1 FROM logwarts_imports WHERE session = ? AND file_hash = ?)`
+	err = tx.QueryRow(existsQuery, sessionName, fileHash).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("Failed to check imported files: %v", err)
+	}
+	if exists {
+		return false, nil
+	}
+
+	tableName := fmt.Sprintf("alb_logs_%s", sessionName)
 	query := fmt.Sprintf(`
 		COPY %s FROM '%s' (
 			DELIMITER ' ',
@@ -106,39 +156,25 @@ func ImportLogFile(db *sql.DB, logFilePath string) error {
 			STRICT_MODE FALSE
 		);
 	`, tableName, logFilePath)
-	_, err = db.Exec(query)
+	result, err := tx.Exec(query)
 	if err != nil {
-		return fmt.Errorf("Failed to import log file: %v", err)
+		return false, fmt.Errorf("Failed to import log file: %v", err)
 	}
-
-	return nil
-}
-
-func ImportDirectoryLogs(db *sql.DB, dirPath string, progressCallback func(current, total int)) error {
-	files, err := os.ReadDir(dirPath)
+	rowCount, err := result.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("Failed to read directory '%s': %v", dirPath, err)
+		return false, fmt.Errorf("Failed to count imported rows: %v", err)
 	}
 
-	var logFiles []os.DirEntry
-	for _, file := range files {
-		if !file.IsDir() && (strings.HasSuffix(file.Name(), ".log") || strings.HasSuffix(file.Name(), ".log.gz")) {
-			logFiles = append(logFiles, file)
-		}
+	insertQuery := `INSERT INTO logwarts_imports (session, file_hash, file_path, row_count) VALUES (?, ?, ?, ?)`
+	_, err = tx.Exec(insertQuery, sessionName, fileHash, logFilePath, rowCount)
+	if err != nil {
+		return false, fmt.Errorf("Failed to record imported file: %v", err)
 	}
 
-	total := len(logFiles)
-	for i, file := range logFiles {
-		filePath := filepath.Join(dirPath, file.Name())
-		err := ImportLogFile(db, filePath)
-		if err != nil {
-			fmt.Printf("Failed to import file '%s': %v\n", filePath, err)
-		}
-		if progressCallback != nil {
-			progressCallback(i+1, total)
-		}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("Failed to import log file: %v", err)
 	}
-	return nil
+	return true, nil
 }
 
 func ExecuteQuery(db *sql.DB, query string) (*sql.Rows, error) {
@@ -146,12 +182,26 @@ func ExecuteQuery(db *sql.DB, query string) (*sql.Rows, error) {
 }
 
 func DeleteLogs(db *sql.DB, sessionName string) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
 	tableName := fmt.Sprintf("alb_logs_%s", sessionName)
-
 	query := fmt.Sprintf(`DROP TABLE IF EXISTS %s;`, tableName)
+	if _, err := tx.Exec(query); err != nil {
+		return err
+	}
 
-	_, err := db.Exec(query)
-	return err
+	if _, err := tx.Exec(importsTableQuery); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM logwarts_imports WHERE session = ?`, sessionName); err != nil {
+		return err
+	}
+
+	return tx.Commit()
 }
 
 func GetFilteredStats(db *sql.DB, filter string) (*sql.Rows, error) {
