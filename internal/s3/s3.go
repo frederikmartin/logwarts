@@ -78,7 +78,7 @@ func (s *S3Client) DownloadLogs(bucket, prefix, downloadDir string) error {
 	for _, logFile := range logFiles {
 		err := s.DownloadLog(bucket, *logFile.Key, downloadDir)
 		if err != nil {
-			fmt.Printf("Failed to download log file '%s': %v\n", *logFile.Key, err)
+			fmt.Fprintf(os.Stderr, "Failed to download log file '%s': %v\n", *logFile.Key, err)
 			continue
 		}
 	}

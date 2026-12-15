@@ -28,17 +28,20 @@ var (
 var rootCmd = &cobra.Command{
 	Use:   "logwarts",
 	Short: "Logwarts is a CLI tool designed for efficient and magical processing of AWS Application Load Balancer (ALB) log files. Inspired by the wizarding world, Logwarts aims to bring a bit of magic to your log analysis tasks",
+	PersistentPreRun: func(cmd *cobra.Command, args []string) {
+		cmd.SilenceUsage = true
+	},
 }
 
 func main() {
 	if err := session.Init(); err != nil {
-		fmt.Println("Failed to initialize session management:", err)
+		fmt.Fprintln(os.Stderr, "Error: failed to initialize session management:", err)
 		os.Exit(1)
 	}
-	defer session.Close()
 
-	if err := rootCmd.Execute(); err != nil {
-		fmt.Println(err)
+	err := rootCmd.Execute()
+	session.Close()
+	if err != nil {
 		os.Exit(1)
 	}
 }
@@ -55,80 +58,43 @@ func init() {
 	rootCmd.AddCommand(sessionCmd, importCmd, queryCmd, statsCmd, fieldsCmd)
 }
 
+func openActiveSession() (*session.Session, *sql.DB, error) {
+	sess, err := session.GetActiveSession()
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get active session: %w", err)
+	}
+	dbConn, err := db.Connect(sess.DBPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to connect to db: %w", err)
+	}
+	if err := db.EnsureLogTable(dbConn, sess.Name); err != nil {
+		dbConn.Close()
+		return nil, nil, fmt.Errorf("failed to prepare log table: %w", err)
+	}
+	return sess, dbConn, nil
+}
+
 var sessionCmd = &cobra.Command{
 	Use:   "session [create <name>|attach <name>|list|kill [name]]",
 	Short: "Manage sessions (create, attach, list, kill)",
 	Args:  cobra.MinimumNArgs(1),
-	Run: func(cmd *cobra.Command, args []string) {
-		action := args[0]
-		switch action {
+	RunE: func(cmd *cobra.Command, args []string) error {
+		switch args[0] {
 		case "create":
 			if len(args) < 2 {
-				fmt.Println("Session name is required for 'create'")
-				return
+				return fmt.Errorf("session name is required for 'create'")
 			}
-			wd, err := os.Getwd()
-			if err != nil {
-				fmt.Printf("Error creating session: %v\n", err)
-				return
-			}
-			dbPath := fmt.Sprintf("%s/logwarts.duckdb", wd)
-			if err := session.CreateSession(args[1], dbPath); err != nil {
-				fmt.Println("Error creating session:", err)
-				return
-			}
-			sess, err := session.GetActiveSession()
-			if err != nil {
-				fmt.Printf("Failed to get active session: %v\n", err)
-				return
-			}
-
-			dbConn, err := db.Connect(dbPath)
-			if err != nil {
-				fmt.Printf("Failed to connect to db: %v\n", err)
-				return
-			}
-			defer dbConn.Close()
-
-			count, err := db.LogCount(dbConn, sess.Name)
-			if err != nil {
-				fmt.Printf("Failed to check existing logs: %v\n", err)
-				return
-			}
-			if count > 0 {
-				fmt.Printf("Session '%s' contains %d log rows from an earlier session with the same name. Use 'session kill %s' to delete them\n", sess.Name, count, sess.Name)
-			}
-
-			err = db.EnsureLogTable(dbConn, sess.Name)
-			if err != nil {
-				fmt.Printf("Failed to initialize log table: %v\n", err)
-				return
-			}
+			return createSession(args[1])
 		case "attach":
 			if len(args) < 2 {
-				fmt.Println("Session name is required for 'attach'")
-				return
+				return fmt.Errorf("session name is required for 'attach'")
 			}
 			if err := session.AttachSession(args[1]); err != nil {
-				fmt.Println("Error attaching to session:", err)
+				return fmt.Errorf("failed to attach to session: %w", err)
 			}
+			return nil
 		case "list":
-			sessions, err := session.ListSessions()
-			if err != nil {
-				fmt.Println("Error listing sessions:", err)
-				return
-			}
-			if len(sessions) < 1 {
-				fmt.Println("No sessions available")
-				return
-			}
-			for _, session := range sessions {
-				if session.State == "active" {
-					fmt.Printf("%s (active), log db: %s\n", session.Name, session.DBPath)
-				} else {
-					fmt.Printf("%s, log db: %s\n", session.Name, session.DBPath)
-				}
-			}
+			return listSessions()
 		case "kill":
 			var sess *session.Session
 			var err error
@@ -138,62 +104,110 @@ var sessionCmd = &cobra.Command{
 				sess, err = session.GetActiveSession()
 			}
 			if err != nil {
-				fmt.Printf("Failed to get session: %v\n", err)
-				return
+				return fmt.Errorf("failed to get session: %w", err)
 			}
-			dbConn, err := db.Connect(sess.DBPath)
-			if err != nil {
-				fmt.Printf("Failed to connect to db: %v\n", err)
-				return
-			}
-			defer dbConn.Close()
-
-			err = db.DeleteLogs(dbConn, sess.Name)
-			if err != nil {
-				fmt.Println("Error killing session's logs:", err)
-				return
-			}
-			err = session.KillSession(sess.Name)
-			if err != nil {
-				fmt.Println("Error killing session:", err)
-				return
-			}
-			fmt.Printf("Killed session: %s\n", sess.Name)
+			return killSession(sess)
 		default:
-			fmt.Println("Unknown session command. Use 'create', 'attach', 'list', or 'kill'")
+			return fmt.Errorf("unknown session command '%s'. Use 'create', 'attach', 'list', or 'kill'", args[0])
 		}
 	},
+}
+
+func createSession(name string) error {
+	wd, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("failed to get working directory: %w", err)
+	}
+	dbPath := fmt.Sprintf("%s/logwarts.duckdb", wd)
+	if err := session.CreateSession(name, dbPath); err != nil {
+		return fmt.Errorf("failed to create session: %w", err)
+	}
+	sess, err := session.GetActiveSession()
+	if err != nil {
+		return fmt.Errorf("failed to get active session: %w", err)
+	}
+
+	dbConn, err := db.Connect(dbPath)
+	if err != nil {
+		return fmt.Errorf("failed to connect to db: %w", err)
+	}
+	defer dbConn.Close()
+
+	count, err := db.LogCount(dbConn, sess.Name)
+	if err != nil {
+		return fmt.Errorf("failed to check existing logs: %w", err)
+	}
+	if count > 0 {
+		fmt.Printf("Session '%s' contains %d log rows from an earlier session with the same name. Use 'session kill %s' to delete them\n", sess.Name, count, sess.Name)
+	}
+
+	if err := db.EnsureLogTable(dbConn, sess.Name); err != nil {
+		return fmt.Errorf("failed to initialize log table: %w", err)
+	}
+	return nil
+}
+
+func listSessions() error {
+	sessions, err := session.ListSessions()
+	if err != nil {
+		return fmt.Errorf("failed to list sessions: %w", err)
+	}
+	if len(sessions) < 1 {
+		fmt.Println("No sessions available")
+		return nil
+	}
+	for _, session := range sessions {
+		if session.State == "active" {
+			fmt.Printf("%s (active), log db: %s\n", session.Name, session.DBPath)
+		} else {
+			fmt.Printf("%s, log db: %s\n", session.Name, session.DBPath)
+		}
+	}
+	return nil
+}
+
+func killSession(sess *session.Session) error {
+	dbConn, err := db.Connect(sess.DBPath)
+	if err != nil {
+		return fmt.Errorf("failed to connect to db: %w", err)
+	}
+	defer dbConn.Close()
+
+	if err := db.DeleteLogs(dbConn, sess.Name); err != nil {
+		return fmt.Errorf("failed to delete logs of session: %w", err)
+	}
+	if err := session.KillSession(sess.Name); err != nil {
+		return fmt.Errorf("failed to kill session: %w", err)
+	}
+	fmt.Printf("Killed session: %s\n", sess.Name)
+	return nil
 }
 
 var importCmd = &cobra.Command{
 	Use:   "import [log file]",
 	Short: "Import ALB logs",
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		var files []string
-		if source == "s3" {
+		switch source {
+		case "s3":
 			if bucket == "" || prefix == "" || downloadDir == "" {
-				fmt.Println("Bucket, prefix, and download-dir are required flags for importing from S3")
-				return
+				return fmt.Errorf("bucket, prefix, and download-dir are required flags for importing from S3")
 			}
 
 			s3Client, err := s3.NewS3Client()
 			if err != nil {
-				fmt.Printf("Failed to create S3 client: %v\n", err)
-				return
+				return fmt.Errorf("failed to create S3 client: %w", err)
 			}
 
-			err = s3Client.DownloadLogs(bucket, prefix, downloadDir)
-			if err != nil {
-				fmt.Printf("Failed to download logs: %v\n", err)
-				return
+			if err := s3Client.DownloadLogs(bucket, prefix, downloadDir); err != nil {
+				return fmt.Errorf("failed to download logs: %w", err)
 			}
 
 			files, err = listLogFiles(downloadDir)
 			if err != nil {
-				fmt.Printf("Failed to read download directory: %v\n", err)
-				return
+				return fmt.Errorf("failed to read download directory: %w", err)
 			}
-		} else if source == "local" {
+		case "local":
 			s := bufio.NewScanner(os.Stdin)
 			for s.Scan() {
 				filename := strings.TrimSpace(s.Text())
@@ -202,32 +216,19 @@ var importCmd = &cobra.Command{
 				}
 			}
 			if err := s.Err(); err != nil {
-				fmt.Fprintf(os.Stderr, "Error reading from stdin: %v\n", err)
-				os.Exit(1)
+				return fmt.Errorf("failed to read from stdin: %w", err)
 			}
-		} else {
-			fmt.Println("Invalid source specified. Use 's3' or 'local'.")
-			return
+		default:
+			return fmt.Errorf("invalid source '%s'. Use 's3' or 'local'", source)
 		}
 
-		sess, err := session.GetActiveSession()
+		sess, dbConn, err := openActiveSession()
 		if err != nil {
-			fmt.Printf("Failed to get active session: %v\n", err)
-			return
-		}
-		dbConn, err := db.Connect(sess.DBPath)
-		if err != nil {
-			fmt.Printf("Failed to connect to db: %v\n", err)
-			return
+			return err
 		}
 		defer dbConn.Close()
 
-		if err := db.EnsureLogTable(dbConn, sess.Name); err != nil {
-			fmt.Printf("Failed to prepare log table: %v\n", err)
-			return
-		}
-
-		importFiles(dbConn, sess.Name, files)
+		return importFiles(dbConn, sess.Name, files)
 	},
 }
 
@@ -246,7 +247,7 @@ func listLogFiles(dir string) ([]string, error) {
 	return files, nil
 }
 
-func importFiles(dbConn *sql.DB, sessionName string, files []string) {
+func importFiles(dbConn *sql.DB, sessionName string, files []string) error {
 	bar := progressbar.Default(int64(len(files)), "Importing logs")
 	importedCount, skippedCount, failedCount := 0, 0, 0
 	var rowCount, invalidLines int64
@@ -255,14 +256,14 @@ func importFiles(dbConn *sql.DB, sessionName string, files []string) {
 		bar.Add(1)
 		switch {
 		case err != nil:
-			fmt.Printf("\nFailed to import file '%s': %v\n", filePath, err)
+			fmt.Fprintf(os.Stderr, "\nFailed to import file '%s': %v\n", filePath, err)
 			failedCount++
 		case result.Imported:
 			importedCount++
 			rowCount += result.Rows
 			invalidLines += result.InvalidLines
 			if result.InvalidLines > 0 {
-				fmt.Printf("\nSkipped %d invalid line(s) in file '%s'\n", result.InvalidLines, filePath)
+				fmt.Fprintf(os.Stderr, "\nSkipped %d invalid line(s) in file '%s'\n", result.InvalidLines, filePath)
 			}
 		default:
 			skippedCount++
@@ -270,74 +271,55 @@ func importFiles(dbConn *sql.DB, sessionName string, files []string) {
 	}
 	fmt.Printf("\nImported %d/%d file(s) with %d row(s), %d already imported, %d failed, %d invalid line(s) skipped\n",
 		importedCount, len(files), rowCount, skippedCount, failedCount, invalidLines)
+
+	if failedCount > 0 {
+		return fmt.Errorf("%d of %d file(s) failed to import", failedCount, len(files))
+	}
+	return nil
 }
 
 var queryCmd = &cobra.Command{
 	Use:   "query [SQL]",
 	Short: "Run a SQL query against database",
 	Args:  cobra.ExactArgs(1),
-	Run: func(cmd *cobra.Command, args []string) {
-		sess, err := session.GetActiveSession()
+	RunE: func(cmd *cobra.Command, args []string) error {
+		sess, dbConn, err := openActiveSession()
 		if err != nil {
-			fmt.Printf("Failed to get active session: %v\n", err)
-			os.Exit(1)
-		}
-		dbConn, err := db.Connect(sess.DBPath)
-		if err != nil {
-			fmt.Printf("Failed to connect to db: %v\n", err)
-			os.Exit(1)
+			return err
 		}
 		defer dbConn.Close()
 
-		if err := db.EnsureLogTable(dbConn, sess.Name); err != nil {
-			fmt.Printf("Failed to prepare log table: %v\n", err)
-			os.Exit(1)
+		if err := db.QueryLogs(dbConn, sess.Name, args[0], displayResults); err != nil {
+			return fmt.Errorf("failed to execute query: %w", err)
 		}
-
-		err = db.QueryLogs(dbConn, sess.Name, args[0], displayResults)
-		if err != nil {
-			fmt.Printf("Failed to execute query: %v\n", err)
-			os.Exit(1)
-		}
+		return nil
 	},
 }
 
 var statsCmd = &cobra.Command{
 	Use:   "stats",
 	Short: "Show performance statistics",
-	Run: func(cmd *cobra.Command, args []string) {
-		sess, err := session.GetActiveSession()
-		if err != nil {
-			fmt.Printf("Failed to get active session: %v\n", err)
-			return
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := validateRegex(statsRequestFilter); err != nil {
+			return fmt.Errorf("filter is not a valid regex pattern: %w", err)
 		}
-		dbConn, err := db.Connect(sess.DBPath)
+
+		sess, dbConn, err := openActiveSession()
 		if err != nil {
-			fmt.Printf("Failed to connect to db: %v\n", err)
-			os.Exit(1)
+			return err
 		}
 		defer dbConn.Close()
 
-		if err := db.EnsureLogTable(dbConn, sess.Name); err != nil {
-			fmt.Printf("Failed to prepare log table: %v\n", err)
-			os.Exit(1)
-		}
-
-		if err := validateRegex(statsRequestFilter); err != nil {
-			fmt.Printf("Filter is not a valid regex pattern: %v\n", err)
-			os.Exit(1)
-		}
 		stats, err := db.GetFilteredStats(dbConn, sess.Name, statsRequestFilter)
 		if err != nil {
-			fmt.Printf("Failed to retrieve stats: %v\n", err)
-			os.Exit(1)
+			return fmt.Errorf("failed to retrieve stats: %w", err)
 		}
+		defer stats.Close()
 
-		err = displayResults(stats)
-		if err != nil {
-			fmt.Printf("Failed to display results: %v\n", err)
-			os.Exit(1)
+		if err := displayResults(stats); err != nil {
+			return fmt.Errorf("failed to display results: %w", err)
 		}
+		return nil
 	},
 }
 
@@ -345,16 +327,14 @@ var fieldsCmd = &cobra.Command{
 	Use:   "fields [list]",
 	Short: "Manage log fields available for queries (list)",
 	Args:  cobra.MinimumNArgs(1),
-	Run: func(cmd *cobra.Command, args []string) {
-		action := args[0]
-		switch action {
-		case "list":
-			for _, field := range db.LogFields {
-				fmt.Printf("%-26s %s\n", field.Name, field.Type)
-			}
-		default:
-			fmt.Println("Unknown fields command. Use 'list'")
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if args[0] != "list" {
+			return fmt.Errorf("unknown fields command '%s'. Use 'list'", args[0])
 		}
+		for _, field := range db.LogFields {
+			fmt.Printf("%-26s %s\n", field.Name, field.Type)
+		}
+		return nil
 	},
 }
 

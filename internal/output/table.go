@@ -19,11 +19,9 @@ type Table struct {
 }
 
 func NewTable(headers []string) *Table {
-	width, err := getTerminalWidth()
-	width = width - 5
-	if err != nil {
-		fmt.Println("Error getting terminal size:", err)
-		width = 80
+	width := 80
+	if terminalWidth, err := getTerminalWidth(); err == nil {
+		width = terminalWidth - 5
 	}
 
 	return newTable(headers, width)
@@ -49,7 +47,7 @@ func newTable(headers []string, width int) *Table {
 
 func (t *Table) AddRow(row []string) {
 	if len(row) != len(t.headers) {
-		fmt.Println("Error: row length does not match header length")
+		fmt.Fprintln(os.Stderr, "Error: row length does not match header length")
 		return
 	}
 
