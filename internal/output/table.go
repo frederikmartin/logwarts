@@ -9,6 +9,8 @@ import (
 	"strings"
 )
 
+const minColWidth = 10
+
 type Table struct {
 	headers   []string
 	rows      [][]string
@@ -24,7 +26,11 @@ func NewTable(headers []string) *Table {
 		width = 80
 	}
 
-	colWidth := width/len(headers) - 3
+	return newTable(headers, width)
+}
+
+func newTable(headers []string, width int) *Table {
+	colWidth := max(width/max(len(headers), 1)-3, minColWidth)
 	colWidths := make([]int, len(headers))
 	for i := range colWidths {
 		colWidths[i] = colWidth
@@ -69,7 +75,7 @@ func getTerminalWidth() (int, error) {
 
 func wrapText(text string, width int) string {
 	runes := []rune(text)
-	if len(runes) <= width {
+	if width < 1 || len(runes) <= width {
 		return text
 	}
 
