@@ -8,8 +8,8 @@ import (
 	"runtime"
 	"strings"
 
+	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/frederikmartin/logwarts/internal/session"
-	_ "github.com/marcboeker/go-duckdb"
 )
 
 func Connect(dbPath string) (*sql.DB, error) {
