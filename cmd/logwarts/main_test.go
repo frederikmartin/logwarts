@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/frederikmartin/logwarts/internal/db"
+	"github.com/frederikmartin/logwarts/internal/session"
 	"github.com/spf13/cobra"
 )
 
@@ -80,6 +81,78 @@ func TestImportFilesReturnsErrorForFailedFile(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing.log")
 	if err := importFiles(conn, "test", []string{sample, missing}); err == nil {
 		t.Error("importFiles() with missing file error = nil, want error")
+	}
+}
+
+func setSourceFlag(t *testing.T, value string) {
+	t.Helper()
+	flag := importCmd.Flags().Lookup("source")
+	previous := flag.Value.String()
+	if err := importCmd.Flags().Set("source", value); err != nil {
+		t.Fatalf("set --source error = %v", err)
+	}
+	t.Cleanup(func() {
+		flag.Value.Set(previous)
+		flag.Changed = false
+	})
+}
+
+func TestReadFileList(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "files.txt")
+	if err := os.WriteFile(path, []byte("a.log\n  b.log.gz  \n\n"), 0o644); err != nil {
+		t.Fatalf("write file list error = %v", err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("open file list error = %v", err)
+	}
+	defer file.Close()
+
+	files, err := readFileList(file)
+	if err != nil {
+		t.Fatalf("readFileList() error = %v", err)
+	}
+	if want := []string{"a.log", "b.log.gz"}; !slices.Equal(files, want) {
+		t.Errorf("readFileList() = %v, want %v", files, want)
+	}
+}
+
+func TestImportRejectsFileArgumentsWithS3Source(t *testing.T) {
+	setSourceFlag(t, "s3")
+
+	if err := importCmd.RunE(importCmd, []string{"a.log"}); err == nil {
+		t.Error("import a.log --source=s3: error = nil, want error")
+	}
+}
+
+func TestImportFileArguments(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	if err := session.Init(); err != nil {
+		t.Fatalf("session.Init() error = %v", err)
+	}
+	t.Cleanup(func() { session.Close() })
+	dbPath := filepath.Join(home, "logwarts.duckdb")
+	if err := session.CreateSession("t", dbPath); err != nil {
+		t.Fatalf("session.CreateSession() error = %v", err)
+	}
+	sample, err := filepath.Abs("../../testdata/sample.log")
+	if err != nil {
+		t.Fatalf("filepath.Abs() error = %v", err)
+	}
+
+	if err := importCmd.RunE(importCmd, []string{sample}); err != nil {
+		t.Fatalf("import %s error = %v", sample, err)
+	}
+
+	conn, err := db.Connect(dbPath)
+	if err != nil {
+		t.Fatalf("db.Connect() error = %v", err)
+	}
+	defer conn.Close()
+	if count, err := db.LogCount(conn, "t"); err != nil || count != 20 {
+		t.Errorf("db.LogCount() = %d, %v, want 20, nil", count, err)
 	}
 }
 

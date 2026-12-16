@@ -79,8 +79,17 @@ Logwarts stores the list of sessions in `logwarts/sessions.db` in your user conf
 When importing logs, Logwarts now dynamically creates a new ALB log table for each session, allowing you to maintain separate log data for different contexts. This eliminates the need to mix data from different sources or analysis sessions.
 
 ```bash
+# Import local files given as arguments
+logwarts import ./logs/*.log.gz
+
+# Import local files whose paths come from stdin
 ls ./logs/*.log | logwarts import --source=local
+
+# Download and import logs from S3
+logwarts import --source=s3 --bucket=<bucket> --prefix=<prefix> --download-dir=./logs
 ```
+
+Logwarts skips files that the session already imported, and it reports the number of imported rows and skipped invalid lines.
 
 ### Querying Data from Active Session
 

@@ -15,6 +15,7 @@ import (
 	"github.com/frederikmartin/logwarts/internal/session"
 	"github.com/schollz/progressbar/v3"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 var (
@@ -47,7 +48,7 @@ func main() {
 }
 
 func init() {
-	importCmd.Flags().StringVarP(&source, "source", "s", "s3", "Source of the logs: 's3' or 'local' (local files are read from stdin)")
+	importCmd.Flags().StringVarP(&source, "source", "s", "s3", "Source of the logs: 's3' or 'local' (local files come from the arguments or from stdin)")
 
 	importCmd.Flags().StringVarP(&bucket, "bucket", "b", "", "S3 bucket name")
 	importCmd.Flags().StringVarP(&prefix, "prefix", "p", "", "S3 prefix (folder path) for ALB logs")
@@ -184,42 +185,26 @@ func killSession(sess *session.Session) error {
 }
 
 var importCmd = &cobra.Command{
-	Use:   "import [log file]",
-	Short: "Import ALB logs",
+	Use:   "import [file...]",
+	Short: "Import ALB logs from S3, from file arguments, or from file paths on stdin",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		var files []string
-		switch source {
-		case "s3":
-			if bucket == "" || prefix == "" || downloadDir == "" {
-				return fmt.Errorf("bucket, prefix, and download-dir are required flags for importing from S3")
+		var err error
+		switch {
+		case len(args) > 0:
+			if cmd.Flags().Changed("source") && source != "local" {
+				return fmt.Errorf("file arguments require --source=local")
 			}
-
-			s3Client, err := s3.NewS3Client()
-			if err != nil {
-				return fmt.Errorf("failed to create S3 client: %w", err)
-			}
-
-			if err := s3Client.DownloadLogs(bucket, prefix, downloadDir); err != nil {
-				return fmt.Errorf("failed to download logs: %w", err)
-			}
-
-			files, err = listLogFiles(downloadDir)
-			if err != nil {
-				return fmt.Errorf("failed to read download directory: %w", err)
-			}
-		case "local":
-			s := bufio.NewScanner(os.Stdin)
-			for s.Scan() {
-				filename := strings.TrimSpace(s.Text())
-				if filename != "" {
-					files = append(files, filename)
-				}
-			}
-			if err := s.Err(); err != nil {
-				return fmt.Errorf("failed to read from stdin: %w", err)
-			}
+			files = args
+		case source == "s3":
+			files, err = downloadS3Logs()
+		case source == "local":
+			files, err = readFileList(os.Stdin)
 		default:
 			return fmt.Errorf("invalid source '%s'. Use 's3' or 'local'", source)
+		}
+		if err != nil {
+			return err
 		}
 
 		sess, dbConn, err := openActiveSession()
@@ -230,6 +215,46 @@ var importCmd = &cobra.Command{
 
 		return importFiles(dbConn, sess.Name, files)
 	},
+}
+
+func downloadS3Logs() ([]string, error) {
+	if bucket == "" || prefix == "" || downloadDir == "" {
+		return nil, fmt.Errorf("bucket, prefix, and download-dir are required flags for importing from S3")
+	}
+
+	s3Client, err := s3.NewS3Client()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create S3 client: %w", err)
+	}
+
+	if err := s3Client.DownloadLogs(bucket, prefix, downloadDir); err != nil {
+		return nil, fmt.Errorf("failed to download logs: %w", err)
+	}
+
+	files, err := listLogFiles(downloadDir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read download directory: %w", err)
+	}
+	return files, nil
+}
+
+func readFileList(stdin *os.File) ([]string, error) {
+	if term.IsTerminal(int(stdin.Fd())) {
+		return nil, fmt.Errorf("no log files given. Pass the files as arguments, or pipe their paths on stdin")
+	}
+
+	var files []string
+	s := bufio.NewScanner(stdin)
+	for s.Scan() {
+		filename := strings.TrimSpace(s.Text())
+		if filename != "" {
+			files = append(files, filename)
+		}
+	}
+	if err := s.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read from stdin: %w", err)
+	}
+	return files, nil
 }
 
 func listLogFiles(dir string) ([]string, error) {
