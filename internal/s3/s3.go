@@ -2,6 +2,7 @@ package s3
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -30,14 +32,47 @@ type DownloadResult struct {
 	Failed     int
 }
 
-func NewS3Client(ctx context.Context) (*S3Client, error) {
+const defaultRegion = "us-east-1"
+
+func NewS3Client(ctx context.Context, bucket, region string) (*S3Client, error) {
 	cfg, err := config.LoadDefaultConfig(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("Unable to load AWS SDK config: %v", err)
 	}
 
-	client := s3.NewFromConfig(cfg)
+	if region == "" {
+		probe := s3.NewFromConfig(cfg, func(o *s3.Options) {
+			if o.Region == "" {
+				o.Region = defaultRegion
+			}
+		})
+		region, _ = BucketRegion(ctx, probe, bucket)
+	}
+
+	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
+		if region != "" {
+			o.Region = region
+		}
+	})
 	return &S3Client{Client: client}, nil
+}
+
+func BucketRegion(ctx context.Context, client *s3.Client, bucket string) (string, error) {
+	output, err := client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(bucket)})
+	if err == nil && aws.ToString(output.BucketRegion) != "" {
+		return aws.ToString(output.BucketRegion), nil
+	}
+
+	var responseErr *awshttp.ResponseError
+	if errors.As(err, &responseErr) && responseErr.Response != nil {
+		if region := responseErr.Response.Header.Get("X-Amz-Bucket-Region"); region != "" {
+			return region, nil
+		}
+	}
+	if err == nil {
+		err = fmt.Errorf("response has no bucket region")
+	}
+	return "", fmt.Errorf("Failed to detect region of bucket '%s': %v", bucket, err)
 }
 
 func isLogKey(key string) bool {

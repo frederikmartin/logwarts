@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -209,6 +211,61 @@ func TestDownloadLogsLeavesNoPartialFiles(t *testing.T) {
 	}
 	if want := []string{"c.log.gz"}; !slices.Equal(dirEntries(t, dir), want) {
 		t.Errorf("files in download dir = %v, want %v", dirEntries(t, dir), want)
+	}
+}
+
+func newTestClient(t *testing.T, status int, region string) (*s3.Client, *[]string) {
+	t.Helper()
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		if region != "" {
+			w.Header().Set("X-Amz-Bucket-Region", region)
+		}
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(server.Close)
+
+	client := s3.New(s3.Options{
+		Region:           "us-east-1",
+		BaseEndpoint:     aws.String(server.URL),
+		UsePathStyle:     true,
+		Credentials:      aws.AnonymousCredentials{},
+		RetryMaxAttempts: 1,
+	})
+	return client, &requests
+}
+
+func TestBucketRegion(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		region string
+	}{
+		{"bucket in client region", http.StatusOK, "eu-central-1"},
+		{"redirect from other region", http.StatusMovedPermanently, "eu-west-1"},
+		{"no permission for bucket", http.StatusForbidden, "ap-south-1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client, requests := newTestClient(t, tt.status, tt.region)
+
+			got, err := BucketRegion(context.Background(), client, "my-logs")
+			if err != nil || got != tt.region {
+				t.Errorf("BucketRegion() = %q, %v, want %q, nil", got, err, tt.region)
+			}
+			if want := []string{"HEAD /my-logs"}; !slices.Equal(*requests, want) {
+				t.Errorf("requests = %v, want %v", *requests, want)
+			}
+		})
+	}
+}
+
+func TestBucketRegionWithoutHeader(t *testing.T) {
+	client, _ := newTestClient(t, http.StatusNotFound, "")
+
+	if got, err := BucketRegion(context.Background(), client, "my-logs"); err == nil {
+		t.Errorf("BucketRegion() = %q, nil, want error", got)
 	}
 }
 

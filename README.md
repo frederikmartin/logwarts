@@ -85,7 +85,7 @@ logwarts import ./logs/*.log.gz
 # Import local files whose paths come from stdin
 ls ./logs/*.log | logwarts import --source=local
 
-# Download and import logs from S3
+# Download and import logs from S3 (Logwarts detects the bucket region; use --region to set it)
 logwarts import --source=s3 --bucket=<bucket> --prefix=<prefix> --download-dir=./logs
 ```
 

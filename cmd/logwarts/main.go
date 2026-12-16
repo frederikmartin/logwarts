@@ -23,6 +23,7 @@ var (
 	bucket             string
 	prefix             string
 	downloadDir        string
+	region             string
 	source             string
 	statsRequestFilter string
 )
@@ -54,6 +55,7 @@ func init() {
 	importCmd.Flags().StringVarP(&bucket, "bucket", "b", "", "S3 bucket name")
 	importCmd.Flags().StringVarP(&prefix, "prefix", "p", "", "S3 prefix (folder path) for ALB logs")
 	importCmd.Flags().StringVarP(&downloadDir, "download-dir", "d", "./logs", "Local directory to store downloaded logs")
+	importCmd.Flags().StringVarP(&region, "region", "r", "", "AWS region of the S3 bucket (default: detect the region of the bucket)")
 
 	statsCmd.Flags().StringVarP(&statsRequestFilter, "filter", "f", "", "Regex pattern to filter requests")
 
@@ -251,7 +253,7 @@ func downloadS3Logs(ctx context.Context) (s3.DownloadResult, error) {
 		return s3.DownloadResult{}, fmt.Errorf("bucket, prefix, and download-dir are required flags for importing from S3")
 	}
 
-	s3Client, err := s3.NewS3Client(ctx)
+	s3Client, err := s3.NewS3Client(ctx, bucket, region)
 	if err != nil {
 		return s3.DownloadResult{}, fmt.Errorf("failed to create S3 client: %w", err)
 	}
