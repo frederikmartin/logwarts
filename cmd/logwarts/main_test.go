@@ -1,14 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/frederikmartin/logwarts/internal/db"
 	"github.com/frederikmartin/logwarts/internal/session"
-	"github.com/spf13/cobra"
 )
 
 func TestListLogFiles(t *testing.T) {
@@ -33,20 +34,55 @@ func TestListLogFiles(t *testing.T) {
 	}
 }
 
+func executeCommand(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	rootCmd.SetOut(&out)
+	rootCmd.SetErr(&out)
+	rootCmd.SetArgs(args)
+	t.Cleanup(func() {
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+		rootCmd.SetArgs(nil)
+	})
+	err := rootCmd.Execute()
+	return out.String(), err
+}
+
 func TestCommandsReturnErrorsForInvalidArguments(t *testing.T) {
+	for _, args := range [][]string{
+		{"session", "foo"},
+		{"session", "create"},
+		{"session", "create", "a", "b"},
+		{"session", "attach"},
+		{"session", "list", "x"},
+		{"session", "kill", "a", "b"},
+		{"fields", "foo"},
+		{"fields", "list", "x"},
+	} {
+		if _, err := executeCommand(t, args...); err == nil {
+			t.Errorf("logwarts %s: error = nil, want error", strings.Join(args, " "))
+		}
+	}
+}
+
+func TestGroupCommandsShowHelp(t *testing.T) {
 	tests := []struct {
-		name string
-		cmd  *cobra.Command
 		args []string
+		want []string
 	}{
-		{"unknown session command", sessionCmd, []string{"foo"}},
-		{"create without name", sessionCmd, []string{"create"}},
-		{"attach without name", sessionCmd, []string{"attach"}},
-		{"unknown fields command", fieldsCmd, []string{"foo"}},
+		{[]string{"session"}, []string{"create", "attach", "list", "kill"}},
+		{[]string{"fields"}, []string{"list"}},
 	}
 	for _, tt := range tests {
-		if err := tt.cmd.RunE(tt.cmd, tt.args); err == nil {
-			t.Errorf("%s: error = nil, want error", tt.name)
+		out, err := executeCommand(t, tt.args...)
+		if err != nil {
+			t.Errorf("logwarts %s: error = %v, want nil", strings.Join(tt.args, " "), err)
+		}
+		for _, want := range tt.want {
+			if !strings.Contains(out, want) {
+				t.Errorf("logwarts %s: help does not contain %q", strings.Join(tt.args, " "), want)
+			}
 		}
 	}
 }

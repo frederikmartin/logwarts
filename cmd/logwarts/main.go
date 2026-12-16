@@ -56,6 +56,8 @@ func init() {
 
 	statsCmd.Flags().StringVarP(&statsRequestFilter, "filter", "f", "", "Regex pattern to filter requests")
 
+	sessionCmd.AddCommand(sessionCreateCmd, sessionAttachCmd, sessionListCmd, sessionKillCmd)
+	fieldsCmd.AddCommand(fieldsListCmd)
 	rootCmd.AddCommand(sessionCmd, importCmd, queryCmd, statsCmd, fieldsCmd)
 }
 
@@ -75,42 +77,63 @@ func openActiveSession() (*session.Session, *sql.DB, error) {
 	return sess, dbConn, nil
 }
 
+func showHelp(cmd *cobra.Command, args []string) error {
+	return cmd.Help()
+}
+
 var sessionCmd = &cobra.Command{
-	Use:   "session [create <name>|attach <name>|list|kill [name]]",
-	Short: "Manage sessions (create, attach, list, kill)",
-	Args:  cobra.MinimumNArgs(1),
+	Use:   "session",
+	Short: "Manage sessions",
+	Args:  cobra.NoArgs,
+	RunE:  showHelp,
+}
+
+var sessionCreateCmd = &cobra.Command{
+	Use:   "create <name>",
+	Short: "Create a session for the current directory and make it active",
+	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		switch args[0] {
-		case "create":
-			if len(args) < 2 {
-				return fmt.Errorf("session name is required for 'create'")
-			}
-			return createSession(args[1])
-		case "attach":
-			if len(args) < 2 {
-				return fmt.Errorf("session name is required for 'attach'")
-			}
-			if err := session.AttachSession(args[1]); err != nil {
-				return fmt.Errorf("failed to attach to session: %w", err)
-			}
-			return nil
-		case "list":
-			return listSessions()
-		case "kill":
-			var sess *session.Session
-			var err error
-			if len(args) > 1 {
-				sess, err = session.GetSession(args[1])
-			} else {
-				sess, err = session.GetActiveSession()
-			}
-			if err != nil {
-				return fmt.Errorf("failed to get session: %w", err)
-			}
-			return killSession(sess)
-		default:
-			return fmt.Errorf("unknown session command '%s'. Use 'create', 'attach', 'list', or 'kill'", args[0])
+		return createSession(args[0])
+	},
+}
+
+var sessionAttachCmd = &cobra.Command{
+	Use:   "attach <name>",
+	Short: "Make an existing session active",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := session.AttachSession(args[0]); err != nil {
+			return fmt.Errorf("failed to attach to session: %w", err)
 		}
+		return nil
+	},
+}
+
+var sessionListCmd = &cobra.Command{
+	Use:   "list",
+	Short: "List all sessions",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return listSessions()
+	},
+}
+
+var sessionKillCmd = &cobra.Command{
+	Use:   "kill [name]",
+	Short: "Delete a session and its logs (default: the active session)",
+	Args:  cobra.MaximumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		var sess *session.Session
+		var err error
+		if len(args) > 0 {
+			sess, err = session.GetSession(args[0])
+		} else {
+			sess, err = session.GetActiveSession()
+		}
+		if err != nil {
+			return fmt.Errorf("failed to get session: %w", err)
+		}
+		return killSession(sess)
 	},
 }
 
@@ -349,13 +372,17 @@ var statsCmd = &cobra.Command{
 }
 
 var fieldsCmd = &cobra.Command{
-	Use:   "fields [list]",
-	Short: "Manage log fields available for queries (list)",
-	Args:  cobra.MinimumNArgs(1),
+	Use:   "fields",
+	Short: "Show the log fields available for queries",
+	Args:  cobra.NoArgs,
+	RunE:  showHelp,
+}
+
+var fieldsListCmd = &cobra.Command{
+	Use:   "list",
+	Short: "List the log fields and their types",
+	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if args[0] != "list" {
-			return fmt.Errorf("unknown fields command '%s'. Use 'list'", args[0])
-		}
 		for _, field := range db.LogFields {
 			fmt.Printf("%-26s %s\n", field.Name, field.Type)
 		}
