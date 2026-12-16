@@ -101,6 +101,31 @@ func TestCreateSessionWithInvalidNameKeepsActiveSession(t *testing.T) {
 	assertActiveSession(t, "first")
 }
 
+func TestAttachSessionUsesSanitizedName(t *testing.T) {
+	initTestSessions(t)
+	createTestSession(t, "My-Sess", "/data/first.duckdb")
+	createTestSession(t, "other", "/data/other.duckdb")
+
+	if err := AttachSession("My-Sess"); err != nil {
+		t.Fatalf("AttachSession() error = %v", err)
+	}
+
+	assertActiveSession(t, "my_sess")
+}
+
+func TestAttachSessionFailureKeepsActiveSession(t *testing.T) {
+	initTestSessions(t)
+	createTestSession(t, "first", "/data/first.duckdb")
+
+	for _, name := range []string{"missing", ""} {
+		if err := AttachSession(name); err == nil {
+			t.Errorf("AttachSession(%q) error = nil, want error", name)
+		}
+	}
+
+	assertActiveSession(t, "first")
+}
+
 func TestGetSessionUsesSanitizedName(t *testing.T) {
 	initTestSessions(t)
 	createTestSession(t, "My-Sess", "/data/logwarts.duckdb")

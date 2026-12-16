@@ -131,30 +131,42 @@ func AttachSession(name string) error {
 		return fmt.Errorf("sessionDB is not initialized. Please call Initialize() first")
 	}
 
-	selectQuery := `SELECT id, state FROM sessions WHERE name = ?`
-	row := sessionDB.QueryRow(selectQuery, name)
-	var sessionToAttach Session
-	err := row.Scan(&sessionToAttach.ID, &sessionToAttach.State)
+	sessionName, err := SanitizeSessionName(name)
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return fmt.Errorf("Session with name '%s' not found: %v", name, err)
-		}
-		return fmt.Errorf("Error scanning session state: %v", err)
+		return fmt.Errorf("Invalid session name: %v", err)
+	}
+
+	tx, err := sessionDB.Begin()
+	if err != nil {
+		return fmt.Errorf("Failed to start transaction: %v", err)
+	}
+	defer tx.Rollback()
+
+	var id int
+	selectQuery := `SELECT id FROM sessions WHERE name = ?`
+	err = tx.QueryRow(selectQuery, sessionName).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("Session with name '%s' not found", sessionName)
+	}
+	if err != nil {
+		return fmt.Errorf("Failed to read session '%s': %v", sessionName, err)
 	}
 
 	inactivateSessionsQuery := `UPDATE sessions SET state = 'inactive' WHERE state = 'active'`
-	_, err = sessionDB.Exec(inactivateSessionsQuery)
-	if err != nil {
+	if _, err := tx.Exec(inactivateSessionsQuery); err != nil {
 		return fmt.Errorf("Failed to inactivate sessions: %v", err)
 	}
 
 	activateSessionQuery := `UPDATE sessions SET state = 'active' WHERE id = ?`
-	_, err = sessionDB.Exec(activateSessionQuery, sessionToAttach.ID)
-	if err != nil {
-		return fmt.Errorf("Failed to activate session '%s': %v", name, err)
+	if _, err := tx.Exec(activateSessionQuery, id); err != nil {
+		return fmt.Errorf("Failed to activate session '%s': %v", sessionName, err)
 	}
 
-	fmt.Printf("Attached to session: %s\n", name)
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("Failed to activate session '%s': %v", sessionName, err)
+	}
+
+	fmt.Printf("Attached to session: %s\n", sessionName)
 	return nil
 }
 
