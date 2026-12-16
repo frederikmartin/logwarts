@@ -2,10 +2,11 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -212,7 +213,7 @@ var importCmd = &cobra.Command{
 	Short: "Import ALB logs from S3, from file arguments, or from file paths on stdin",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		var files []string
-		var err error
+		var downloadErr, err error
 		switch {
 		case len(args) > 0:
 			if cmd.Flags().Changed("source") && source != "local" {
@@ -220,7 +221,12 @@ var importCmd = &cobra.Command{
 			}
 			files = args
 		case source == "s3":
-			files, err = downloadS3Logs()
+			var result s3.DownloadResult
+			result, err = downloadS3Logs(cmd.Context())
+			files = result.Files
+			if result.Failed > 0 {
+				downloadErr = fmt.Errorf("%d file(s) failed to download", result.Failed)
+			}
 		case source == "local":
 			files, err = readFileList(os.Stdin)
 		default:
@@ -236,29 +242,26 @@ var importCmd = &cobra.Command{
 		}
 		defer dbConn.Close()
 
-		return importFiles(dbConn, sess.Name, files)
+		return errors.Join(downloadErr, importFiles(dbConn, sess.Name, files))
 	},
 }
 
-func downloadS3Logs() ([]string, error) {
+func downloadS3Logs(ctx context.Context) (s3.DownloadResult, error) {
 	if bucket == "" || prefix == "" || downloadDir == "" {
-		return nil, fmt.Errorf("bucket, prefix, and download-dir are required flags for importing from S3")
+		return s3.DownloadResult{}, fmt.Errorf("bucket, prefix, and download-dir are required flags for importing from S3")
 	}
 
-	s3Client, err := s3.NewS3Client()
+	s3Client, err := s3.NewS3Client(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create S3 client: %w", err)
+		return s3.DownloadResult{}, fmt.Errorf("failed to create S3 client: %w", err)
 	}
 
-	if err := s3Client.DownloadLogs(bucket, prefix, downloadDir); err != nil {
-		return nil, fmt.Errorf("failed to download logs: %w", err)
-	}
-
-	files, err := listLogFiles(downloadDir)
+	result, err := s3Client.DownloadLogs(ctx, bucket, prefix, downloadDir)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read download directory: %w", err)
+		return s3.DownloadResult{}, fmt.Errorf("failed to download logs: %w", err)
 	}
-	return files, nil
+	fmt.Printf("Downloaded %d file(s) from S3, %d already present, %d failed\n", result.Downloaded, result.Existing, result.Failed)
+	return result, nil
 }
 
 func readFileList(stdin *os.File) ([]string, error) {
@@ -276,21 +279,6 @@ func readFileList(stdin *os.File) ([]string, error) {
 	}
 	if err := s.Err(); err != nil {
 		return nil, fmt.Errorf("failed to read from stdin: %w", err)
-	}
-	return files, nil
-}
-
-func listLogFiles(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-
-	var files []string
-	for _, entry := range entries {
-		if !entry.IsDir() && (strings.HasSuffix(entry.Name(), ".log") || strings.HasSuffix(entry.Name(), ".log.gz")) {
-			files = append(files, filepath.Join(dir, entry.Name()))
-		}
 	}
 	return files, nil
 }
