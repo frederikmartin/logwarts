@@ -11,7 +11,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -24,8 +26,28 @@ type fakeS3 struct {
 	listErr   error
 	failKeys  map[string]bool
 	breakKeys map[string]bool
+	delay     time.Duration
 	listCalls int
+
+	lock      sync.Mutex
 	getKeys   []string
+	active    int
+	maxActive int
+}
+
+func (f *fakeS3) downloadedKeys() []string {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+	return slices.Sorted(slices.Values(f.getKeys))
+}
+
+func download(ctx context.Context, fake *fakeS3, dir string) (DownloadResult, error) {
+	client := &S3Client{Client: fake}
+	objects, err := client.ListLogs(ctx, "bucket", "logs/")
+	if err != nil {
+		return DownloadResult{}, err
+	}
+	return client.DownloadLogs(ctx, "bucket", objects, dir, nil)
 }
 
 func newFakeS3(keys ...string) *fakeS3 {
@@ -88,7 +110,18 @@ func (r *brokenReader) Read(p []byte) (int, error) {
 
 func (f *fakeS3) GetObject(ctx context.Context, input *s3.GetObjectInput, optFns ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
 	key := aws.ToString(input.Key)
+	f.lock.Lock()
 	f.getKeys = append(f.getKeys, key)
+	f.active++
+	f.maxActive = max(f.maxActive, f.active)
+	f.lock.Unlock()
+
+	time.Sleep(f.delay)
+
+	f.lock.Lock()
+	f.active--
+	f.lock.Unlock()
+
 	if f.failKeys[key] {
 		return nil, errors.New("access denied")
 	}
@@ -118,7 +151,7 @@ func TestDownloadLogsReadsAllPages(t *testing.T) {
 	fake.pageSize = 2
 	dir := t.TempDir()
 
-	result, err := (&S3Client{Client: fake}).DownloadLogs(context.Background(), "bucket", "logs/", dir)
+	result, err := download(context.Background(), fake, dir)
 	if err != nil {
 		t.Fatalf("DownloadLogs() error = %v", err)
 	}
@@ -139,13 +172,13 @@ func TestDownloadLogsSkipsOtherObjects(t *testing.T) {
 	fake := newFakeS3("logs/a.log.gz", "logs/b.log", "logs/ELBAccessLogTestFile", "logs/folder/", "logs/c.txt")
 	dir := t.TempDir()
 
-	result, err := (&S3Client{Client: fake}).DownloadLogs(context.Background(), "bucket", "logs/", dir)
+	result, err := download(context.Background(), fake, dir)
 	if err != nil {
 		t.Fatalf("DownloadLogs() error = %v", err)
 	}
 
-	if want := []string{"logs/a.log.gz", "logs/b.log"}; !slices.Equal(fake.getKeys, want) {
-		t.Errorf("downloaded keys = %v, want %v", fake.getKeys, want)
+	if want := []string{"logs/a.log.gz", "logs/b.log"}; !slices.Equal(fake.downloadedKeys(), want) {
+		t.Errorf("downloaded keys = %v, want %v", fake.downloadedKeys(), want)
 	}
 	if want := []string{filepath.Join(dir, "a.log.gz"), filepath.Join(dir, "b.log")}; !slices.Equal(result.Files, want) {
 		t.Errorf("Files = %v, want %v", result.Files, want)
@@ -156,7 +189,7 @@ func TestDownloadLogsCreatesDirectory(t *testing.T) {
 	fake := newFakeS3("logs/a.log.gz")
 	dir := filepath.Join(t.TempDir(), "nested", "logs")
 
-	if _, err := (&S3Client{Client: fake}).DownloadLogs(context.Background(), "bucket", "logs/", dir); err != nil {
+	if _, err := download(context.Background(), fake, dir); err != nil {
 		t.Fatalf("DownloadLogs() error = %v", err)
 	}
 
@@ -175,7 +208,7 @@ func TestDownloadLogsSkipsPresentFiles(t *testing.T) {
 		t.Fatalf("write b.log.gz error = %v", err)
 	}
 
-	result, err := (&S3Client{Client: fake}).DownloadLogs(context.Background(), "bucket", "logs/", dir)
+	result, err := download(context.Background(), fake, dir)
 	if err != nil {
 		t.Fatalf("DownloadLogs() error = %v", err)
 	}
@@ -183,8 +216,8 @@ func TestDownloadLogsSkipsPresentFiles(t *testing.T) {
 	if result.Existing != 1 || result.Downloaded != 1 || len(result.Files) != 2 {
 		t.Errorf("Existing, Downloaded, files = %d, %d, %d, want 1, 1, 2", result.Existing, result.Downloaded, len(result.Files))
 	}
-	if want := []string{"logs/b.log.gz"}; !slices.Equal(fake.getKeys, want) {
-		t.Errorf("downloaded keys = %v, want %v", fake.getKeys, want)
+	if want := []string{"logs/b.log.gz"}; !slices.Equal(fake.downloadedKeys(), want) {
+		t.Errorf("downloaded keys = %v, want %v", fake.downloadedKeys(), want)
 	}
 	content, err := os.ReadFile(filepath.Join(dir, "b.log.gz"))
 	if err != nil || string(content) != "content of logs/b.log.gz" {
@@ -198,7 +231,7 @@ func TestDownloadLogsLeavesNoPartialFiles(t *testing.T) {
 	fake.breakKeys["logs/b.log.gz"] = true
 	dir := t.TempDir()
 
-	result, err := (&S3Client{Client: fake}).DownloadLogs(context.Background(), "bucket", "logs/", dir)
+	result, err := download(context.Background(), fake, dir)
 	if err != nil {
 		t.Fatalf("DownloadLogs() error = %v", err)
 	}
@@ -211,6 +244,78 @@ func TestDownloadLogsLeavesNoPartialFiles(t *testing.T) {
 	}
 	if want := []string{"c.log.gz"}; !slices.Equal(dirEntries(t, dir), want) {
 		t.Errorf("files in download dir = %v, want %v", dirEntries(t, dir), want)
+	}
+}
+
+func TestDownloadLogsRunsInParallel(t *testing.T) {
+	var keys []string
+	for i := range 16 {
+		keys = append(keys, "logs/"+strconv.Itoa(i)+".log.gz")
+	}
+	fake := newFakeS3(keys...)
+	fake.delay = 20 * time.Millisecond
+
+	result, err := download(context.Background(), fake, t.TempDir())
+	if err != nil {
+		t.Fatalf("DownloadLogs() error = %v", err)
+	}
+
+	if result.Downloaded != 16 {
+		t.Errorf("Downloaded = %d, want 16", result.Downloaded)
+	}
+	if fake.maxActive < 2 || fake.maxActive > downloadWorkers {
+		t.Errorf("parallel downloads = %d, want 2 to %d", fake.maxActive, downloadWorkers)
+	}
+	if !slices.IsSorted(result.Files) {
+		t.Errorf("Files = %v, want sorted", result.Files)
+	}
+}
+
+func TestDownloadLogsReportsEachFile(t *testing.T) {
+	fake := newFakeS3("logs/a.log.gz", "logs/b.log.gz", "logs/c.log.gz")
+	fake.failKeys["logs/b.log.gz"] = true
+	client := &S3Client{Client: fake}
+	objects, err := client.ListLogs(context.Background(), "bucket", "logs/")
+	if err != nil {
+		t.Fatalf("ListLogs() error = %v", err)
+	}
+
+	var lock sync.Mutex
+	reported := 0
+	_, err = client.DownloadLogs(context.Background(), "bucket", objects, t.TempDir(), func() {
+		lock.Lock()
+		reported++
+		lock.Unlock()
+	})
+	if err != nil {
+		t.Fatalf("DownloadLogs() error = %v", err)
+	}
+
+	if reported != 3 {
+		t.Errorf("reported files = %d, want 3", reported)
+	}
+}
+
+func TestDownloadLogsStopsWhenCanceled(t *testing.T) {
+	fake := newFakeS3("logs/a.log.gz", "logs/b.log.gz")
+	client := &S3Client{Client: fake}
+	objects, err := client.ListLogs(context.Background(), "bucket", "logs/")
+	if err != nil {
+		t.Fatalf("ListLogs() error = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dir := t.TempDir()
+
+	if _, err := client.DownloadLogs(ctx, "bucket", objects, dir, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("DownloadLogs() error = %v, want %v", err, context.Canceled)
+	}
+
+	if keys := fake.downloadedKeys(); len(keys) != 0 {
+		t.Errorf("downloaded keys = %v, want none", keys)
+	}
+	if entries := dirEntries(t, dir); len(entries) != 0 {
+		t.Errorf("files in download dir = %v, want none", entries)
 	}
 }
 
@@ -273,7 +378,7 @@ func TestDownloadLogsListError(t *testing.T) {
 	fake := newFakeS3("logs/a.log.gz")
 	fake.listErr = errors.New("access denied")
 
-	if _, err := (&S3Client{Client: fake}).DownloadLogs(context.Background(), "bucket", "logs/", t.TempDir()); err == nil {
+	if _, err := download(context.Background(), fake, t.TempDir()); err == nil {
 		t.Error("DownloadLogs() error = nil, want error")
 	}
 }

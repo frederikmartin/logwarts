@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -89,12 +91,36 @@ func TestImportFilesReturnsErrorForFailedFile(t *testing.T) {
 		t.Fatalf("filepath.Abs() error = %v", err)
 	}
 
-	if err := importFiles(conn, "test", []string{sample}); err != nil {
+	if err := importFiles(context.Background(), conn, "test", []string{sample}); err != nil {
 		t.Errorf("importFiles() with valid file error = %v, want nil", err)
 	}
 	missing := filepath.Join(t.TempDir(), "missing.log")
-	if err := importFiles(conn, "test", []string{sample, missing}); err == nil {
+	if err := importFiles(context.Background(), conn, "test", []string{sample, missing}); err == nil {
 		t.Error("importFiles() with missing file error = nil, want error")
+	}
+}
+
+func TestImportFilesStopsWhenCanceled(t *testing.T) {
+	conn, err := db.Connect("")
+	if err != nil {
+		t.Fatalf("db.Connect() error = %v", err)
+	}
+	defer conn.Close()
+	if err := db.EnsureLogTable(conn, "test"); err != nil {
+		t.Fatalf("db.EnsureLogTable() error = %v", err)
+	}
+	sample, err := filepath.Abs("../../testdata/sample.log")
+	if err != nil {
+		t.Fatalf("filepath.Abs() error = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if err := importFiles(ctx, conn, "test", []string{sample}); !errors.Is(err, context.Canceled) {
+		t.Errorf("importFiles() error = %v, want %v", err, context.Canceled)
+	}
+	if count, err := db.LogCount(conn, "test"); err != nil || count != 0 {
+		t.Errorf("db.LogCount() = %d, %v, want 0, nil", count, err)
 	}
 }
 
@@ -156,7 +182,7 @@ func TestImportFileArguments(t *testing.T) {
 		t.Fatalf("filepath.Abs() error = %v", err)
 	}
 
-	if err := importCmd.RunE(importCmd, []string{sample}); err != nil {
+	if _, err := executeCommand(t, "import", sample); err != nil {
 		t.Fatalf("import %s error = %v", sample, err)
 	}
 

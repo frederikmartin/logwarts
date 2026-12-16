@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"github.com/frederikmartin/logwarts/internal/db"
 	"github.com/frederikmartin/logwarts/internal/output"
@@ -42,7 +44,14 @@ func main() {
 		os.Exit(1)
 	}
 
-	err := rootCmd.Execute()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
+
+	err := rootCmd.ExecuteContext(ctx)
+	stop()
 	session.Close()
 	if err != nil {
 		os.Exit(1)
@@ -244,7 +253,7 @@ var importCmd = &cobra.Command{
 		}
 		defer dbConn.Close()
 
-		return errors.Join(downloadErr, importFiles(dbConn, sess.Name, files))
+		return errors.Join(downloadErr, importFiles(cmd.Context(), dbConn, sess.Name, files))
 	},
 }
 
@@ -258,11 +267,17 @@ func downloadS3Logs(ctx context.Context) (s3.DownloadResult, error) {
 		return s3.DownloadResult{}, fmt.Errorf("failed to create S3 client: %w", err)
 	}
 
-	result, err := s3Client.DownloadLogs(ctx, bucket, prefix, downloadDir)
+	objects, err := s3Client.ListLogs(ctx, bucket, prefix)
+	if err != nil {
+		return s3.DownloadResult{}, fmt.Errorf("failed to list logs: %w", err)
+	}
+
+	bar := progressbar.Default(int64(len(objects)), "Downloading logs")
+	result, err := s3Client.DownloadLogs(ctx, bucket, objects, downloadDir, func() { bar.Add(1) })
 	if err != nil {
 		return s3.DownloadResult{}, fmt.Errorf("failed to download logs: %w", err)
 	}
-	fmt.Printf("Downloaded %d file(s) from S3, %d already present, %d failed\n", result.Downloaded, result.Existing, result.Failed)
+	fmt.Printf("\nDownloaded %d file(s) from S3, %d already present, %d failed\n", result.Downloaded, result.Existing, result.Failed)
 	return result, nil
 }
 
@@ -285,14 +300,18 @@ func readFileList(stdin *os.File) ([]string, error) {
 	return files, nil
 }
 
-func importFiles(dbConn *sql.DB, sessionName string, files []string) error {
+func importFiles(ctx context.Context, dbConn *sql.DB, sessionName string, files []string) error {
 	bar := progressbar.Default(int64(len(files)), "Importing logs")
 	importedCount, skippedCount, failedCount := 0, 0, 0
 	var rowCount, invalidLines int64
 	for _, filePath := range files {
-		result, err := db.ImportLogFile(dbConn, sessionName, filePath)
+		if ctx.Err() != nil {
+			break
+		}
+		result, err := db.ImportLogFile(ctx, dbConn, sessionName, filePath)
 		bar.Add(1)
 		switch {
+		case ctx.Err() != nil:
 		case err != nil:
 			fmt.Fprintf(os.Stderr, "\nFailed to import file '%s': %v\n", filePath, err)
 			failedCount++
@@ -310,6 +329,9 @@ func importFiles(dbConn *sql.DB, sessionName string, files []string) error {
 	fmt.Printf("\nImported %d/%d file(s) with %d row(s), %d already imported, %d failed, %d invalid line(s) skipped\n",
 		importedCount, len(files), rowCount, skippedCount, failedCount, invalidLines)
 
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("import interrupted: %w", err)
+	}
 	if failedCount > 0 {
 		return fmt.Errorf("%d of %d file(s) failed to import", failedCount, len(files))
 	}
@@ -327,7 +349,7 @@ var queryCmd = &cobra.Command{
 		}
 		defer dbConn.Close()
 
-		if err := db.QueryLogs(dbConn, sess.Name, args[0], displayResults); err != nil {
+		if err := db.QueryLogs(cmd.Context(), dbConn, sess.Name, args[0], displayResults); err != nil {
 			return fmt.Errorf("failed to execute query: %w", err)
 		}
 		return nil
@@ -348,7 +370,7 @@ var statsCmd = &cobra.Command{
 		}
 		defer dbConn.Close()
 
-		stats, err := db.GetFilteredStats(dbConn, sess.Name, statsRequestFilter)
+		stats, err := db.GetFilteredStats(cmd.Context(), dbConn, sess.Name, statsRequestFilter)
 		if err != nil {
 			return fmt.Errorf("failed to retrieve stats: %w", err)
 		}

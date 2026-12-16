@@ -240,19 +240,19 @@ type ImportResult struct {
 	InvalidLines int64
 }
 
-func lastRejectScan(tx *sql.Tx) (int64, error) {
+func lastRejectScan(ctx context.Context, tx *sql.Tx) (int64, error) {
 	var exists bool
 	existsQuery := `SELECT count(*) > 0 FROM duckdb_tables() WHERE temporary AND table_name = 'reject_errors'`
-	if err := tx.QueryRow(existsQuery).Scan(&exists); err != nil || !exists {
+	if err := tx.QueryRowContext(ctx, existsQuery).Scan(&exists); err != nil || !exists {
 		return 0, err
 	}
 
 	var scanID int64
-	err := tx.QueryRow(`SELECT coalesce(max(scan_id), 0) FROM reject_errors`).Scan(&scanID)
+	err := tx.QueryRowContext(ctx, `SELECT coalesce(max(scan_id), 0) FROM reject_errors`).Scan(&scanID)
 	return scanID, err
 }
 
-func ImportLogFile(db *sql.DB, sessionName, logFilePath string) (ImportResult, error) {
+func ImportLogFile(ctx context.Context, db *sql.DB, sessionName, logFilePath string) (ImportResult, error) {
 	tableName, err := LogTableName(sessionName)
 	if err != nil {
 		return ImportResult{}, err
@@ -263,19 +263,19 @@ func ImportLogFile(db *sql.DB, sessionName, logFilePath string) (ImportResult, e
 		return ImportResult{}, fmt.Errorf("Failed to read log file: %v", err)
 	}
 
-	tx, err := db.Begin()
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return ImportResult{}, fmt.Errorf("Failed to start transaction: %v", err)
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.Exec(importsTableQuery); err != nil {
+	if _, err := tx.ExecContext(ctx, importsTableQuery); err != nil {
 		return ImportResult{}, fmt.Errorf("Failed to create imports table: %v", err)
 	}
 
 	var exists bool
 	existsQuery := `SELECT EXISTS (SELECT 1 FROM logwarts_imports WHERE session = ? AND file_hash = ?)`
-	err = tx.QueryRow(existsQuery, sessionName, fileHash).Scan(&exists)
+	err = tx.QueryRowContext(ctx, existsQuery, sessionName, fileHash).Scan(&exists)
 	if err != nil {
 		return ImportResult{}, fmt.Errorf("Failed to check imported files: %v", err)
 	}
@@ -283,7 +283,7 @@ func ImportLogFile(db *sql.DB, sessionName, logFilePath string) (ImportResult, e
 		return ImportResult{}, nil
 	}
 
-	lastScan, err := lastRejectScan(tx)
+	lastScan, err := lastRejectScan(ctx, tx)
 	if err != nil {
 		return ImportResult{}, fmt.Errorf("Failed to read rejected lines: %v", err)
 	}
@@ -305,7 +305,7 @@ func ImportLogFile(db *sql.DB, sessionName, logFilePath string) (ImportResult, e
 			store_rejects = true
 		)
 	`, tableName, logFieldNames(), logFieldTypes())
-	result, err := tx.Exec(query, logFilePath)
+	result, err := tx.ExecContext(ctx, query, logFilePath)
 	if err != nil {
 		return ImportResult{}, fmt.Errorf("Failed to import log file: %v", err)
 	}
@@ -316,12 +316,12 @@ func ImportLogFile(db *sql.DB, sessionName, logFilePath string) (ImportResult, e
 
 	var invalidLines int64
 	rejectsQuery := `SELECT count(DISTINCT line) FROM reject_errors WHERE scan_id > ?`
-	if err := tx.QueryRow(rejectsQuery, lastScan).Scan(&invalidLines); err != nil {
+	if err := tx.QueryRowContext(ctx, rejectsQuery, lastScan).Scan(&invalidLines); err != nil {
 		return ImportResult{}, fmt.Errorf("Failed to count invalid lines: %v", err)
 	}
 
 	insertQuery := `INSERT INTO logwarts_imports (session, file_hash, file_path, row_count) VALUES (?, ?, ?, ?)`
-	_, err = tx.Exec(insertQuery, sessionName, fileHash, logFilePath, rowCount)
+	_, err = tx.ExecContext(ctx, insertQuery, sessionName, fileHash, logFilePath, rowCount)
 	if err != nil {
 		return ImportResult{}, fmt.Errorf("Failed to record imported file: %v", err)
 	}
@@ -332,13 +332,12 @@ func ImportLogFile(db *sql.DB, sessionName, logFilePath string) (ImportResult, e
 	return ImportResult{Imported: true, Rows: rowCount, InvalidLines: invalidLines}, nil
 }
 
-func QueryLogs(db *sql.DB, sessionName, query string, handle func(*sql.Rows) error) error {
+func QueryLogs(ctx context.Context, db *sql.DB, sessionName, query string, handle func(*sql.Rows) error) error {
 	tableName, err := LogTableName(sessionName)
 	if err != nil {
 		return err
 	}
 
-	ctx := context.Background()
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("Failed to open connection: %v", err)
@@ -386,7 +385,7 @@ func DeleteLogs(db *sql.DB, sessionName string) error {
 	return tx.Commit()
 }
 
-func GetFilteredStats(db *sql.DB, sessionName, filter string) (*sql.Rows, error) {
+func GetFilteredStats(ctx context.Context, db *sql.DB, sessionName, filter string) (*sql.Rows, error) {
 	tableName, err := LogTableName(sessionName)
 	if err != nil {
 		return nil, err
@@ -409,5 +408,5 @@ func GetFilteredStats(db *sql.DB, sessionName, filter string) (*sql.Rows, error)
 		minute;
 	`, tableName)
 
-	return db.Query(query, filter)
+	return db.QueryContext(ctx, query, filter)
 }

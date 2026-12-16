@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"math"
@@ -50,7 +51,7 @@ func writeLogFile(t *testing.T, lines []string) string {
 
 func importFile(t *testing.T, conn *sql.DB, sessionName, path string) bool {
 	t.Helper()
-	result, err := ImportLogFile(conn, sessionName, path)
+	result, err := ImportLogFile(context.Background(), conn, sessionName, path)
 	if err != nil {
 		t.Fatalf("ImportLogFile(%q) error = %v", sessionName, err)
 	}
@@ -59,7 +60,7 @@ func importFile(t *testing.T, conn *sql.DB, sessionName, path string) bool {
 
 func importResult(t *testing.T, conn *sql.DB, lines []string) ImportResult {
 	t.Helper()
-	result, err := ImportLogFile(conn, "test", writeLogFile(t, lines))
+	result, err := ImportLogFile(context.Background(), conn, "test", writeLogFile(t, lines))
 	if err != nil {
 		t.Fatalf("ImportLogFile() error = %v", err)
 	}
@@ -203,7 +204,7 @@ func TestImportLogFileResultForImportedFile(t *testing.T) {
 	path := writeLogFile(t, sampleLines(t))
 	importFile(t, conn, "test", path)
 
-	result, err := ImportLogFile(conn, "test", path)
+	result, err := ImportLogFile(context.Background(), conn, "test", path)
 	if err != nil {
 		t.Fatalf("ImportLogFile() error = %v", err)
 	}
@@ -275,7 +276,7 @@ func TestImportLogFileFailureIsNotRecorded(t *testing.T) {
 	defer conn.Close()
 	path := writeLogFile(t, sampleLines(t))
 
-	if _, err := ImportLogFile(conn, "test", path); err == nil {
+	if _, err := ImportLogFile(context.Background(), conn, "test", path); err == nil {
 		t.Fatal("ImportLogFile() without log table: error = nil, want error")
 	}
 	if err := EnsureLogTable(conn, "test"); err != nil {
@@ -287,10 +288,28 @@ func TestImportLogFileFailureIsNotRecorded(t *testing.T) {
 	}
 }
 
+func TestImportLogFileWithCanceledContext(t *testing.T) {
+	conn := setupImportTest(t)
+	path := writeLogFile(t, sampleLines(t))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := ImportLogFile(ctx, conn, "test", path); err == nil {
+		t.Fatal("ImportLogFile() with canceled context: error = nil, want error")
+	}
+
+	if got := countRows(t, conn, "true"); got != 0 {
+		t.Errorf("rows = %d, want 0", got)
+	}
+	if !importFile(t, conn, "test", path) {
+		t.Error("import after canceled import: imported = false, want true")
+	}
+}
+
 func TestImportLogFileMissingFile(t *testing.T) {
 	conn := setupImportTest(t)
 
-	if _, err := ImportLogFile(conn, "test", filepath.Join(t.TempDir(), "missing.log")); err == nil {
+	if _, err := ImportLogFile(context.Background(), conn, "test", filepath.Join(t.TempDir(), "missing.log")); err == nil {
 		t.Error("ImportLogFile() error = nil, want error")
 	}
 }
@@ -412,7 +431,7 @@ func TestGetFilteredStatsIgnoresMissingTargetResponse(t *testing.T) {
 	}
 	importFile(t, conn, "test", writeLogFile(t, lines))
 
-	rows, err := GetFilteredStats(conn, "test", "")
+	rows, err := GetFilteredStats(context.Background(), conn, "test", "")
 	if err != nil {
 		t.Fatalf("GetFilteredStats() error = %v", err)
 	}
@@ -610,16 +629,16 @@ func TestInvalidSessionNameIsRejected(t *testing.T) {
 	if _, err := LogCount(conn, name); err == nil {
 		t.Error("LogCount() error = nil, want error")
 	}
-	if _, err := ImportLogFile(conn, name, path); err == nil {
+	if _, err := ImportLogFile(context.Background(), conn, name, path); err == nil {
 		t.Error("ImportLogFile() error = nil, want error")
 	}
 	if err := DeleteLogs(conn, name); err == nil {
 		t.Error("DeleteLogs() error = nil, want error")
 	}
-	if _, err := GetFilteredStats(conn, name, ""); err == nil {
+	if _, err := GetFilteredStats(context.Background(), conn, name, ""); err == nil {
 		t.Error("GetFilteredStats() error = nil, want error")
 	}
-	if err := QueryLogs(conn, name, "SELECT 1", func(*sql.Rows) error { return nil }); err == nil {
+	if err := QueryLogs(context.Background(), conn, name, "SELECT 1", func(*sql.Rows) error { return nil }); err == nil {
 		t.Error("QueryLogs() error = nil, want error")
 	}
 
@@ -649,7 +668,7 @@ func TestGetFilteredStatsFilter(t *testing.T) {
 		{"' OR '1'='1", 0},
 	}
 	for _, tt := range tests {
-		rows, err := GetFilteredStats(conn, "test", tt.filter)
+		rows, err := GetFilteredStats(context.Background(), conn, "test", tt.filter)
 		if err != nil {
 			t.Errorf("GetFilteredStats(%q) error = %v", tt.filter, err)
 			continue
@@ -685,7 +704,7 @@ func TestImportLogFileWithQuoteInPath(t *testing.T) {
 
 func queryLogsRow(t *testing.T, conn *sql.DB, query string, dest ...any) error {
 	t.Helper()
-	return QueryLogs(conn, "test", query, func(rows *sql.Rows) error {
+	return QueryLogs(context.Background(), conn, "test", query, func(rows *sql.Rows) error {
 		if !rows.Next() {
 			return fmt.Errorf("no rows: %v", rows.Err())
 		}
@@ -726,7 +745,7 @@ func TestQueryLogsViewIsReadOnly(t *testing.T) {
 		"UPDATE alb_logs SET type = 'x'",
 		"DROP TABLE alb_logs",
 	} {
-		if err := QueryLogs(conn, "test", statement, noRows); err == nil {
+		if err := QueryLogs(context.Background(), conn, "test", statement, noRows); err == nil {
 			t.Errorf("QueryLogs(%q) error = nil, want error", statement)
 		}
 	}
@@ -734,7 +753,7 @@ func TestQueryLogsViewIsReadOnly(t *testing.T) {
 		t.Errorf("rows after writes to view = %d, want 20", got)
 	}
 
-	if err := QueryLogs(conn, "test", "DELETE FROM alb_logs_test WHERE type = 'https'", noRows); err != nil {
+	if err := QueryLogs(context.Background(), conn, "test", "DELETE FROM alb_logs_test WHERE type = 'https'", noRows); err != nil {
 		t.Fatalf("QueryLogs() delete from session table error = %v", err)
 	}
 	if got := countRows(t, conn, "type = 'https'"); got != 0 {

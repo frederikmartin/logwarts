@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
@@ -140,34 +142,74 @@ func isPresent(filePath string, object types.Object) bool {
 	return err == nil && info.Mode().IsRegular() && object.Size != nil && info.Size() == *object.Size
 }
 
-func (s *S3Client) DownloadLogs(ctx context.Context, bucket, prefix, downloadDir string) (DownloadResult, error) {
+const downloadWorkers = 8
+
+func (s *S3Client) fetchLog(ctx context.Context, bucket string, object types.Object, downloadDir string) (string, bool, error) {
+	filePath := filepath.Join(downloadDir, filepath.Base(*object.Key))
+	if isPresent(filePath, object) {
+		return filePath, true, nil
+	}
+	if err := s.DownloadLog(ctx, bucket, *object.Key, filePath); err != nil {
+		return "", false, err
+	}
+	return filePath, false, nil
+}
+
+func (s *S3Client) DownloadLogs(ctx context.Context, bucket string, objects []types.Object, downloadDir string, onFile func()) (DownloadResult, error) {
 	if err := os.MkdirAll(downloadDir, 0o755); err != nil {
 		return DownloadResult{}, fmt.Errorf("Failed to create download directory '%s': %v", downloadDir, err)
 	}
 
-	objects, err := s.ListLogs(ctx, bucket, prefix)
-	if err != nil {
-		return DownloadResult{}, err
-	}
-
 	var result DownloadResult
-	for _, object := range objects {
-		key := *object.Key
-		filePath := filepath.Join(downloadDir, filepath.Base(key))
+	var lock sync.Mutex
+	var workers sync.WaitGroup
+	jobs := make(chan types.Object)
 
-		if isPresent(filePath, object) {
-			result.Existing++
-			result.Files = append(result.Files, filePath)
-			continue
-		}
+	for range downloadWorkers {
+		workers.Go(func() {
+			for object := range jobs {
+				if ctx.Err() != nil {
+					continue
+				}
+				filePath, present, err := s.fetchLog(ctx, bucket, object, downloadDir)
 
-		if err := s.DownloadLog(ctx, bucket, key, filePath); err != nil {
-			fmt.Fprintf(os.Stderr, "Failed to download log file '%s': %v\n", key, err)
-			result.Failed++
-			continue
-		}
-		result.Downloaded++
-		result.Files = append(result.Files, filePath)
+				lock.Lock()
+				switch {
+				case err != nil:
+					if ctx.Err() == nil {
+						fmt.Fprintf(os.Stderr, "Failed to download log file '%s': %v\n", *object.Key, err)
+					}
+					result.Failed++
+				case present:
+					result.Existing++
+					result.Files = append(result.Files, filePath)
+				default:
+					result.Downloaded++
+					result.Files = append(result.Files, filePath)
+				}
+				lock.Unlock()
+
+				if onFile != nil {
+					onFile()
+				}
+			}
+		})
 	}
-	return result, nil
+
+feed:
+	for _, object := range objects {
+		if ctx.Err() != nil {
+			break
+		}
+		select {
+		case jobs <- object:
+		case <-ctx.Done():
+			break feed
+		}
+	}
+	close(jobs)
+	workers.Wait()
+
+	slices.Sort(result.Files)
+	return result, ctx.Err()
 }
