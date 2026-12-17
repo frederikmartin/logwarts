@@ -6,6 +6,9 @@ GOFMT := $(GOCMD) fmt
 GOVET := $(GOCMD) vet
 BINARY_NAME := logwarts
 BUILD_DIR := ./build
+STATICCHECK_VERSION := v0.8.2
+GOVULNCHECK_VERSION := v1.11.0
+PROJECT_TOOLCHAIN = GOTOOLCHAIN=$$($(GOCMD) env GOVERSION)
 
 .PHONY: all
 all: fmt vet test build ## Format code, vet, run tests, and build the project
@@ -16,10 +19,20 @@ fmt: ## Format the code using go fmt
 	@echo "Formatting Go code..."
 	@$(GOFMT) ./...
 
+.PHONY: fmt-check
+fmt-check: ## Fail if code is not formatted
+	@echo "Checking Go code format..."
+	@unformatted=$$(gofmt -l .); if [ -n "$$unformatted" ]; then echo "$$unformatted"; echo "Run 'make fmt'"; exit 1; fi
+
 .PHONY: vet
 vet: ## Report suspicious code with go vet
 	@echo "Vetting Go code..."
 	@$(GOVET) ./...
+
+.PHONY: lint
+lint: ## Run staticcheck
+	@echo "Linting Go code..."
+	@$(PROJECT_TOOLCHAIN) $(GOCMD) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) ./...
 
 .PHONY: test
 test: ## Run all tests with verbose output
@@ -29,7 +42,7 @@ test: ## Run all tests with verbose output
 .PHONY: vuln
 vuln: ## Scan dependencies for known vulnerabilities with govulncheck
 	@echo "Checking for vulnerabilities..."
-	@GOTOOLCHAIN=$$($(GOCMD) env GOVERSION) $(GOCMD) run golang.org/x/vuln/cmd/govulncheck@latest ./...
+	@$(PROJECT_TOOLCHAIN) $(GOCMD) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 .PHONY: build
 build: ## Build the binary executable

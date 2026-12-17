@@ -51,7 +51,7 @@ To install Logwarts, you can build it from source using Go. Follow the steps bel
     ```bash
     make build
     ```
-    This will create an executable named `logwarts` in the `build` directory. Run `make help` to see all targets, for example `make check` (format, vet, and test) and `make vuln` (scan dependencies for known vulnerabilities).
+    This will create an executable named `logwarts` in the `build` directory. Run `make help` to see all targets, for example `make check` (format, vet, and test), `make lint` (staticcheck), and `make vuln` (scan dependencies for known vulnerabilities). GitHub Actions runs the tests on Ubuntu and macOS and the checks on each push and pull request.
 4. **Install the executable**
     Symlink the executable to a directory in your `$PATH` (e.g., `/usr/local/bin`):
 
