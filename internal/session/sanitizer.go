@@ -1,24 +1,21 @@
 package session
 
 import (
-	"fmt"
+	"errors"
 	"regexp"
 	"strings"
 )
 
+var invalidNameChars = regexp.MustCompile(`[^a-z0-9_]`)
+
 func SanitizeSessionName(sessionName string) (string, error) {
-	sanitized := strings.ToLower(sessionName)
+	sanitized := invalidNameChars.ReplaceAllString(strings.ToLower(sessionName), "_")
+	if sanitized == "" {
+		return "", errors.New("session name is empty")
+	}
 
-	re := regexp.MustCompile(`[^a-z0-9_]`)
-	sanitized = re.ReplaceAllString(sanitized, "_")
-
-	if len(sanitized) == 0 {
-		return "", fmt.Errorf("Sanitized string is empty")
-	} else {
-		firstChar := sanitized[0]
-		if (firstChar < 'a' || firstChar > 'z') && firstChar != '_' {
-			sanitized = "_" + sanitized
-		}
+	if first := sanitized[0]; (first < 'a' || first > 'z') && first != '_' {
+		sanitized = "_" + sanitized
 	}
 
 	if len(sanitized) > 63 {

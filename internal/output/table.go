@@ -1,12 +1,12 @@
 package output
 
-import "C"
 import (
+	"errors"
 	"fmt"
-	"golang.org/x/sys/unix"
-	"golang.org/x/term"
 	"os"
 	"strings"
+
+	"golang.org/x/term"
 )
 
 const minColWidth = 10
@@ -15,7 +15,6 @@ type Table struct {
 	headers   []string
 	rows      [][]string
 	colWidths []int
-	maxWidth  int
 }
 
 func NewTable(headers []string) *Table {
@@ -41,7 +40,6 @@ func newTable(headers []string, width int) *Table {
 	return &Table{
 		headers:   headers,
 		colWidths: colWidths,
-		maxWidth:  width,
 	}
 }
 
@@ -59,16 +57,12 @@ func (t *Table) AddRow(row []string) {
 }
 
 func getTerminalWidth() (int, error) {
-	if width, _, err := term.GetSize(int(os.Stdin.Fd())); err == nil {
-		return width, nil
+	for _, file := range []*os.File{os.Stdout, os.Stdin} {
+		if width, _, err := term.GetSize(int(file.Fd())); err == nil {
+			return width, nil
+		}
 	}
-
-	ws, err := unix.IoctlGetWinsize(int(os.Stdout.Fd()), unix.TIOCGWINSZ)
-	if err != nil {
-		return 0, os.NewSyscallError("GetWinsize", err)
-	}
-
-	return int(ws.Col), nil
+	return 0, errors.New("no terminal on stdout or stdin")
 }
 
 func wrapText(text string, width int) string {

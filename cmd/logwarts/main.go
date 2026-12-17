@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
@@ -154,7 +155,7 @@ func createSession(name string) error {
 	if err != nil {
 		return fmt.Errorf("failed to get working directory: %w", err)
 	}
-	dbPath := fmt.Sprintf("%s/logwarts.duckdb", wd)
+	dbPath := filepath.Join(wd, "logwarts.duckdb")
 	if err := session.CreateSession(name, dbPath); err != nil {
 		return fmt.Errorf("failed to create session: %w", err)
 	}
@@ -192,11 +193,11 @@ func listSessions() error {
 		fmt.Println("No sessions available")
 		return nil
 	}
-	for _, session := range sessions {
-		if session.State == "active" {
-			fmt.Printf("%s (active), log db: %s\n", session.Name, session.DBPath)
+	for _, sess := range sessions {
+		if sess.State == "active" {
+			fmt.Printf("%s (active), log db: %s\n", sess.Name, sess.DBPath)
 		} else {
-			fmt.Printf("%s, log db: %s\n", session.Name, session.DBPath)
+			fmt.Printf("%s, log db: %s\n", sess.Name, sess.DBPath)
 		}
 	}
 	return nil
@@ -241,7 +242,7 @@ var importCmd = &cobra.Command{
 		case source == "local":
 			files, err = readFileList(os.Stdin)
 		default:
-			return fmt.Errorf("invalid source '%s'. Use 's3' or 'local'", source)
+			return fmt.Errorf("invalid source '%s', use 's3' or 'local'", source)
 		}
 		if err != nil {
 			return err
@@ -283,7 +284,7 @@ func downloadS3Logs(ctx context.Context) (s3.DownloadResult, error) {
 
 func readFileList(stdin *os.File) ([]string, error) {
 	if term.IsTerminal(int(stdin.Fd())) {
-		return nil, fmt.Errorf("no log files given. Pass the files as arguments, or pipe their paths on stdin")
+		return nil, fmt.Errorf("no log files given, pass the files as arguments or pipe their paths on stdin")
 	}
 
 	var files []string
@@ -410,7 +411,7 @@ func validateRegex(pattern string) error {
 func displayResults(rows *sql.Rows) error {
 	columns, err := rows.Columns()
 	if err != nil {
-		return fmt.Errorf("Failed to get columns: %v", err)
+		return fmt.Errorf("failed to get columns: %w", err)
 	}
 
 	tbl := output.NewTable(columns)
@@ -424,7 +425,7 @@ func displayResults(rows *sql.Rows) error {
 	for rows.Next() {
 		err := rows.Scan(valuePtrs...)
 		if err != nil {
-			return fmt.Errorf("Failed to scan row: %v", err)
+			return fmt.Errorf("failed to scan row: %w", err)
 		}
 
 		row := make([]string, len(columns))
@@ -439,7 +440,7 @@ func displayResults(rows *sql.Rows) error {
 	}
 
 	if err = rows.Err(); err != nil {
-		return fmt.Errorf("Error during rows iteration: %v", err)
+		return fmt.Errorf("error during rows iteration: %w", err)
 	}
 
 	tbl.Render()

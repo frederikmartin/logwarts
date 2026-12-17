@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"regexp"
-	"runtime"
 	"strings"
 
 	_ "github.com/duckdb/duckdb-go/v2"
@@ -18,22 +17,13 @@ import (
 func Connect(dbPath string) (*sql.DB, error) {
 	db, err := sql.Open("duckdb", dbPath)
 	if err != nil {
-		return nil, fmt.Errorf("Failed to connect to duckdb: %v", err)
+		return nil, fmt.Errorf("failed to open duckdb: %w", err)
 	}
-	err = configure(db, runtime.NumCPU())
-	if err != nil {
-		return nil, fmt.Errorf("Failed to config duckdb: %v", err)
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("failed to connect to duckdb: %w", err)
 	}
 	return db, nil
-}
-
-func configure(db *sql.DB, threads int) error {
-	query := fmt.Sprintf("SET threads=%d;", threads)
-	_, err := db.Exec(query)
-	if err != nil {
-		return fmt.Errorf("Failed to set threads: %v", err)
-	}
-	return nil
 }
 
 const importsTableQuery = `
@@ -51,7 +41,7 @@ var sessionNamePattern = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 
 func LogTableName(sessionName string) (string, error) {
 	if !sessionNamePattern.MatchString(sessionName) {
-		return "", fmt.Errorf("Invalid session name '%s'", sessionName)
+		return "", fmt.Errorf("invalid session name '%s'", sessionName)
 	}
 	return "alb_logs_" + sessionName, nil
 }
@@ -65,7 +55,7 @@ func LogCount(db *sql.DB, sessionName string) (int64, error) {
 	var exists bool
 	existsQuery := `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = ?)`
 	if err := db.QueryRow(existsQuery, tableName).Scan(&exists); err != nil {
-		return 0, fmt.Errorf("Failed to check log table: %v", err)
+		return 0, fmt.Errorf("failed to check log table: %w", err)
 	}
 	if !exists {
 		return 0, nil
@@ -73,7 +63,7 @@ func LogCount(db *sql.DB, sessionName string) (int64, error) {
 
 	var count int64
 	if err := db.QueryRow(fmt.Sprintf(`SELECT count(*) FROM %s`, tableName)).Scan(&count); err != nil {
-		return 0, fmt.Errorf("Failed to count logs: %v", err)
+		return 0, fmt.Errorf("failed to count logs: %w", err)
 	}
 	return count, nil
 }
@@ -159,7 +149,7 @@ func EnsureLogTable(db *sql.DB, sessionName string) error {
 	}
 	query := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (%s)`, tableName, strings.Join(columns, ", "))
 	if _, err := db.Exec(query); err != nil {
-		return fmt.Errorf("Failed to create log table: %v", err)
+		return fmt.Errorf("failed to create log table: %w", err)
 	}
 
 	return upgradeLogTable(db, tableName)
@@ -186,7 +176,7 @@ func tableColumnTypes(db *sql.DB, tableName string) (map[string]string, error) {
 func upgradeLogTable(db *sql.DB, tableName string) error {
 	columns, err := tableColumnTypes(db, tableName)
 	if err != nil {
-		return fmt.Errorf("Failed to read columns of log table: %v", err)
+		return fmt.Errorf("failed to read columns of log table: %w", err)
 	}
 
 	for _, rename := range legacyColumnNames {
@@ -196,7 +186,7 @@ func upgradeLogTable(db *sql.DB, tableName string) error {
 		}
 		query := fmt.Sprintf(`ALTER TABLE %s RENAME COLUMN %s TO %s`, tableName, rename.old, rename.new)
 		if _, err := db.Exec(query); err != nil {
-			return fmt.Errorf("Failed to rename column %s to %s: %v", rename.old, rename.new, err)
+			return fmt.Errorf("failed to rename column %s to %s: %w", rename.old, rename.new, err)
 		}
 		delete(columns, rename.old)
 		columns[rename.new] = dataType
@@ -214,7 +204,7 @@ func upgradeLogTable(db *sql.DB, tableName string) error {
 			continue
 		}
 		if _, err := db.Exec(query); err != nil {
-			return fmt.Errorf("Failed to upgrade column %s: %v", field.Name, err)
+			return fmt.Errorf("failed to upgrade column %s: %w", field.Name, err)
 		}
 	}
 	return nil
@@ -260,24 +250,24 @@ func ImportLogFile(ctx context.Context, db *sql.DB, sessionName, logFilePath str
 
 	fileHash, err := hashFile(logFilePath)
 	if err != nil {
-		return ImportResult{}, fmt.Errorf("Failed to read log file: %v", err)
+		return ImportResult{}, fmt.Errorf("failed to read log file: %w", err)
 	}
 
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return ImportResult{}, fmt.Errorf("Failed to start transaction: %v", err)
+		return ImportResult{}, fmt.Errorf("failed to start transaction: %w", err)
 	}
 	defer tx.Rollback()
 
 	if _, err := tx.ExecContext(ctx, importsTableQuery); err != nil {
-		return ImportResult{}, fmt.Errorf("Failed to create imports table: %v", err)
+		return ImportResult{}, fmt.Errorf("failed to create imports table: %w", err)
 	}
 
 	var exists bool
 	existsQuery := `SELECT EXISTS (SELECT 1 FROM logwarts_imports WHERE session = ? AND file_hash = ?)`
 	err = tx.QueryRowContext(ctx, existsQuery, sessionName, fileHash).Scan(&exists)
 	if err != nil {
-		return ImportResult{}, fmt.Errorf("Failed to check imported files: %v", err)
+		return ImportResult{}, fmt.Errorf("failed to check imported files: %w", err)
 	}
 	if exists {
 		return ImportResult{}, nil
@@ -285,7 +275,7 @@ func ImportLogFile(ctx context.Context, db *sql.DB, sessionName, logFilePath str
 
 	lastScan, err := lastRejectScan(ctx, tx)
 	if err != nil {
-		return ImportResult{}, fmt.Errorf("Failed to read rejected lines: %v", err)
+		return ImportResult{}, fmt.Errorf("failed to read rejected lines: %w", err)
 	}
 
 	query := fmt.Sprintf(`
@@ -307,27 +297,27 @@ func ImportLogFile(ctx context.Context, db *sql.DB, sessionName, logFilePath str
 	`, tableName, logFieldNames(), logFieldTypes())
 	result, err := tx.ExecContext(ctx, query, logFilePath)
 	if err != nil {
-		return ImportResult{}, fmt.Errorf("Failed to import log file: %v", err)
+		return ImportResult{}, fmt.Errorf("failed to import log file: %w", err)
 	}
 	rowCount, err := result.RowsAffected()
 	if err != nil {
-		return ImportResult{}, fmt.Errorf("Failed to count imported rows: %v", err)
+		return ImportResult{}, fmt.Errorf("failed to count imported rows: %w", err)
 	}
 
 	var invalidLines int64
 	rejectsQuery := `SELECT count(DISTINCT line) FROM reject_errors WHERE scan_id > ?`
 	if err := tx.QueryRowContext(ctx, rejectsQuery, lastScan).Scan(&invalidLines); err != nil {
-		return ImportResult{}, fmt.Errorf("Failed to count invalid lines: %v", err)
+		return ImportResult{}, fmt.Errorf("failed to count invalid lines: %w", err)
 	}
 
 	insertQuery := `INSERT INTO logwarts_imports (session, file_hash, file_path, row_count) VALUES (?, ?, ?, ?)`
 	_, err = tx.ExecContext(ctx, insertQuery, sessionName, fileHash, logFilePath, rowCount)
 	if err != nil {
-		return ImportResult{}, fmt.Errorf("Failed to record imported file: %v", err)
+		return ImportResult{}, fmt.Errorf("failed to record imported file: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return ImportResult{}, fmt.Errorf("Failed to import log file: %v", err)
+		return ImportResult{}, fmt.Errorf("failed to import log file: %w", err)
 	}
 	return ImportResult{Imported: true, Rows: rowCount, InvalidLines: invalidLines}, nil
 }
@@ -340,13 +330,13 @@ func QueryLogs(ctx context.Context, db *sql.DB, sessionName, query string, handl
 
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return fmt.Errorf("Failed to open connection: %v", err)
+		return fmt.Errorf("failed to open connection: %w", err)
 	}
 	defer conn.Close()
 
 	view := fmt.Sprintf(`CREATE OR REPLACE TEMP VIEW alb_logs AS SELECT * FROM %s`, tableName)
 	if _, err := conn.ExecContext(ctx, view); err != nil {
-		return fmt.Errorf("Failed to create alb_logs view: %v", err)
+		return fmt.Errorf("failed to create alb_logs view: %w", err)
 	}
 
 	rows, err := conn.QueryContext(ctx, query)

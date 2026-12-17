@@ -39,7 +39,7 @@ const defaultRegion = "us-east-1"
 func NewS3Client(ctx context.Context, bucket, region string) (*S3Client, error) {
 	cfg, err := config.LoadDefaultConfig(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("Unable to load AWS SDK config: %v", err)
+		return nil, fmt.Errorf("unable to load AWS SDK config: %w", err)
 	}
 
 	if region == "" {
@@ -74,7 +74,7 @@ func BucketRegion(ctx context.Context, client *s3.Client, bucket string) (string
 	if err == nil {
 		err = fmt.Errorf("response has no bucket region")
 	}
-	return "", fmt.Errorf("Failed to detect region of bucket '%s': %v", bucket, err)
+	return "", fmt.Errorf("failed to detect region of bucket '%s': %w", bucket, err)
 }
 
 func isLogKey(key string) bool {
@@ -92,7 +92,7 @@ func (s *S3Client) ListLogs(ctx context.Context, bucket, prefix string) ([]types
 	for paginator.HasMorePages() {
 		page, err := paginator.NextPage(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("Failed to list objects in bucket '%s': %v", bucket, err)
+			return nil, fmt.Errorf("failed to list objects in bucket '%s': %w", bucket, err)
 		}
 		for _, object := range page.Contents {
 			if object.Key != nil && isLogKey(*object.Key) {
@@ -111,13 +111,13 @@ func (s *S3Client) DownloadLog(ctx context.Context, bucket, key, filePath string
 
 	output, err := s.Client.GetObject(ctx, input)
 	if err != nil {
-		return fmt.Errorf("Failed to download object '%s': %v", key, err)
+		return fmt.Errorf("failed to download object '%s': %w", key, err)
 	}
 	defer output.Body.Close()
 
 	file, err := os.CreateTemp(filepath.Dir(filePath), ".logwarts-download-*")
 	if err != nil {
-		return fmt.Errorf("Failed to create temporary file for '%s': %v", key, err)
+		return fmt.Errorf("failed to create temporary file for '%s': %w", key, err)
 	}
 	tempPath := file.Name()
 
@@ -127,12 +127,12 @@ func (s *S3Client) DownloadLog(ctx context.Context, bucket, key, filePath string
 	}
 	if err != nil {
 		os.Remove(tempPath)
-		return fmt.Errorf("Failed to write content of '%s': %v", key, err)
+		return fmt.Errorf("failed to write content of '%s': %w", key, err)
 	}
 
 	if err := os.Rename(tempPath, filePath); err != nil {
 		os.Remove(tempPath)
-		return fmt.Errorf("Failed to move download to '%s': %v", filePath, err)
+		return fmt.Errorf("failed to move download to '%s': %w", filePath, err)
 	}
 	return nil
 }
@@ -157,7 +157,7 @@ func (s *S3Client) fetchLog(ctx context.Context, bucket string, object types.Obj
 
 func (s *S3Client) DownloadLogs(ctx context.Context, bucket string, objects []types.Object, downloadDir string, onFile func()) (DownloadResult, error) {
 	if err := os.MkdirAll(downloadDir, 0o755); err != nil {
-		return DownloadResult{}, fmt.Errorf("Failed to create download directory '%s': %v", downloadDir, err)
+		return DownloadResult{}, fmt.Errorf("failed to create download directory '%s': %w", downloadDir, err)
 	}
 
 	var result DownloadResult

@@ -10,7 +10,6 @@ require (
 	github.com/mattn/go-sqlite3 v1.14.55
 	github.com/schollz/progressbar/v3 v3.19.1
 	github.com/spf13/cobra v1.10.2
-	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 )
 
@@ -49,4 +48,5 @@ require (
 	go.duckdb.org/libduckdb/linux-arm64 v0.20001.0 // indirect
 	go.duckdb.org/libduckdb/windows-amd64 v0.20001.0 // indirect
 	golang.org/x/exp v0.0.0-20261214193729-c46b427933ef // indirect
+	golang.org/x/sys v0.51.0 // indirect
 )
