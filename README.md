@@ -10,7 +10,6 @@ Welcome to **Logwarts**, an open-source command-line tool designed for efficient
 - **Session Management**: Create and switch between multiple sessions, each with its own log table
 - **Streaming Processing**: Efficiently processes logs without loading everything into memory
 - **Advanced Filtering**: Use powerful filtering options to zero in on significant data
-- **Customizable Output**: Display results in detailed or simple formats
 - **Spellbinding Speed**: Blazingly™ fast processing of large log files
 - **AWS ELB S3 Import**: Import files directly from S3 to avoid overhead
 
@@ -26,6 +25,7 @@ To get the most out of Logwarts, ensure that:
 
 - Access logging is enabled on your ALBs
 - Log files are available locally or in an S3 bucket you can access
+- A C compiler is installed to build Logwarts (for example, the Xcode Command Line Tools on macOS), because DuckDB and SQLite use cgo
 
 ## Getting Started
 
@@ -35,9 +35,11 @@ To install Logwarts, you can build it from source using Go. Follow the steps bel
 
 1. **Install go**
     
-    You can use `asdf` to install the required language dependencies defined in `.tool-versions` file:
+    You can use `asdf` or `mise` to install the Go version defined in the `.tool-versions` file:
     ```bash
     asdf install
+    # or
+    mise install
     ```
 2. **Clone the repository**
 
@@ -50,7 +52,7 @@ To install Logwarts, you can build it from source using Go. Follow the steps bel
     ```bash
     make build
     ```
-    This will create an executable named `logwarts` in the project directory.
+    This will create an executable named `logwarts` in the `build` directory. Run `make help` to see all targets, for example `make check` (format, vet, and test) and `make vuln` (scan dependencies for known vulnerabilities).
 4. **Install the executable**
     Symlink the executable to a directory in your `$PATH` (e.g., `/usr/local/bin`):
 
@@ -71,6 +73,14 @@ logwarts session create my_session
 ```
 
 This command creates a new session named `my_session` and automatically sets it as active. All subsequent imports and queries will be tied to this session's ALB log table.
+
+**Other Session Commands**
+```bash
+logwarts session list                # list all sessions and show the active one
+logwarts session attach my_session   # make an existing session active
+logwarts session kill                # delete the active session and its logs
+logwarts session kill my_session     # delete a specific session and its logs
+```
 
 Logwarts stores the list of sessions in `logwarts/sessions.db` in your user configuration directory (`~/Library/Application Support` on macOS, `~/.config` on Linux). The log data of a session stays in `logwarts.duckdb` in the directory where you created the session.
 
@@ -106,7 +116,7 @@ This command retrieves the first 10 rows from the ALB log table associated with 
 
 You can filter log entries using a regex pattern on the `request` field to analyze specific types of requests.
 
-**Example: Analyze all GET requests to `/api/v1/login`
+**Example:** Analyze all POST requests to `/api/v1/login`
 
 ```bash
 logwarts stats --filter="POST /api/v1/login.*"
