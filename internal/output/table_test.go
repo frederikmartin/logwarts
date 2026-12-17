@@ -23,6 +23,12 @@ func TestWrapText(t *testing.T) {
 		{"wide characters", "日本語", 4, []string{"日本", "語"}},
 		{"emoji sequence", "a👨‍👩‍👧b", 3, []string{"a👨‍👩‍👧", "b"}},
 		{"combining marks", "ééé", 2, []string{"éé", "é"}},
+		{"break at space", "2018-11-30 22:24:00", 12, []string{"2018-11-30", "22:24:00"}},
+		{"break at last space", "GET /index.html HTTP/1.1", 16, []string{"GET /index.html", "HTTP/1.1"}},
+		{"space at the break", "aaa bbb", 3, []string{"aaa", "bbb"}},
+		{"long word after space", "GET /api/v1/login HTTP/1.1", 10, []string{"GET", "/api/v1/lo", "gin", "HTTP/1.1"}},
+		{"wide character after space", "a 日本", 4, []string{"a", "日本"}},
+		{"leading space only", " abcd日", 5, []string{" abcd", "日"}},
 		{"zero width", "type", 0, []string{"type"}},
 		{"negative width", "type", -1, []string{"type"}},
 		{"empty", "", 0, []string{""}},
@@ -34,6 +40,30 @@ func TestWrapText(t *testing.T) {
 			}
 		})
 	}
+}
+
+func FuzzWrapText(f *testing.F) {
+	for _, seed := range []string{"2018-11-30 22:24:00", "GET /api/v1/login HTTP/1.1", " abcd日", "a 日本 b", "aaa  bbb ", "👨‍👩‍👧 é x"} {
+		f.Add(seed, 5)
+	}
+	f.Fuzz(func(t *testing.T, text string, width int) {
+		if width < 2 || width > 200 {
+			t.Skip()
+		}
+		text = cleanCell(text)
+
+		lines := wrapText(text, width)
+
+		for _, line := range lines {
+			if got := uniseg.StringWidth(line); got > width {
+				t.Errorf("wrapText(%q, %d): line %q has width %d", text, width, line, got)
+			}
+		}
+		withoutSpaces := func(s string) string { return strings.ReplaceAll(s, " ", "") }
+		if got := withoutSpaces(strings.Join(lines, "")); got != withoutSpaces(text) {
+			t.Errorf("wrapText(%q, %d) = %q, lost text", text, width, lines)
+		}
+	})
 }
 
 func TestNewTableColumnWidth(t *testing.T) {

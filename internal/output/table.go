@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -79,28 +80,64 @@ func cleanCell(text string) string {
 	}, text)
 }
 
+type cluster struct {
+	text  string
+	width int
+}
+
+func joinClusters(clusters []cluster) string {
+	var b strings.Builder
+	for _, c := range clusters {
+		b.WriteString(c.text)
+	}
+	return b.String()
+}
+
+func clustersWidth(clusters []cluster) int {
+	width := 0
+	for _, c := range clusters {
+		width += c.width
+	}
+	return width
+}
+
 func wrapText(text string, width int) []string {
 	if width < 1 || uniseg.StringWidth(text) <= width {
 		return []string{text}
 	}
 
 	var lines []string
-	var line strings.Builder
-	lineWidth := 0
+	var line []cluster
+	lineWidth, lastSpace := 0, -1
 	state := -1
 	for text != "" {
-		var cluster string
-		var clusterWidth int
-		cluster, text, clusterWidth, state = uniseg.FirstGraphemeClusterInString(text, state)
-		if lineWidth > 0 && lineWidth+clusterWidth > width {
-			lines = append(lines, line.String())
-			line.Reset()
-			lineWidth = 0
+		var c cluster
+		c.text, text, c.width, state = uniseg.FirstGraphemeClusterInString(text, state)
+
+		if len(line) > 0 && lineWidth+c.width > width {
+			if c.text == " " {
+				lines = append(lines, joinClusters(line))
+				line, lineWidth, lastSpace = nil, 0, -1
+				continue
+			}
+			if lastSpace > 0 {
+				lines = append(lines, joinClusters(line[:lastSpace]))
+				line = slices.Clone(line[lastSpace+1:])
+				lineWidth, lastSpace = clustersWidth(line), -1
+			}
+			if len(line) > 0 && lineWidth+c.width > width {
+				lines = append(lines, joinClusters(line))
+				line, lineWidth = nil, 0
+			}
 		}
-		line.WriteString(cluster)
-		lineWidth += clusterWidth
+
+		if c.text == " " {
+			lastSpace = len(line)
+		}
+		line = append(line, c)
+		lineWidth += c.width
 	}
-	return append(lines, line.String())
+	return append(lines, joinClusters(line))
 }
 
 func (t *Table) Render() {
