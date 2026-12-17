@@ -8,6 +8,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.0
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 	github.com/mattn/go-sqlite3 v1.14.55
+	github.com/rivo/uniseg v0.4.7
 	github.com/schollz/progressbar/v3 v3.19.1
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/term v0.49.0
@@ -39,7 +40,6 @@ require (
 	github.com/klauspost/compress v1.21.0 // indirect
 	github.com/mitchellh/colorstring v0.0.0-20190213212951-d06e56a500db // indirect
 	github.com/pierrec/lz4/v4 v4.1.35 // indirect
-	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/spf13/pflag v1.1.0 // indirect
 	github.com/zeebo/xxh3 v1.2.1 // indirect
 	go.duckdb.org/libduckdb/darwin-amd64 v0.20001.0 // indirect

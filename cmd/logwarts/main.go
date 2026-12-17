@@ -413,6 +413,10 @@ func displayResults(rows *sql.Rows) error {
 	if err != nil {
 		return fmt.Errorf("failed to get columns: %w", err)
 	}
+	columnTypes, err := rows.ColumnTypes()
+	if err != nil {
+		return fmt.Errorf("failed to get column types: %w", err)
+	}
 
 	tbl := output.NewTable(columns)
 
@@ -430,11 +434,7 @@ func displayResults(rows *sql.Rows) error {
 
 		row := make([]string, len(columns))
 		for i, val := range values {
-			if val == nil {
-				row[i] = "NULL"
-			} else {
-				row[i] = fmt.Sprintf("%v", val)
-			}
+			row[i] = output.FormatValue(val, columnTypes[i].DatabaseTypeName())
 		}
 		tbl.AddRow(row)
 	}

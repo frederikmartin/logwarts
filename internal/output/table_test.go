@@ -1,10 +1,13 @@
 package output
 
 import (
+	"bytes"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"unicode/utf8"
+
+	"github.com/rivo/uniseg"
 )
 
 func TestWrapText(t *testing.T) {
@@ -12,18 +15,21 @@ func TestWrapText(t *testing.T) {
 		name  string
 		text  string
 		width int
-		want  string
+		want  []string
 	}{
-		{"fits", "type", 4, "type"},
-		{"wraps", "abcdef", 4, "abcd\nef"},
-		{"multibyte", "äöüß", 2, "äö\nüß"},
-		{"zero width", "type", 0, "type"},
-		{"negative width", "type", -1, "type"},
-		{"empty", "", 0, ""},
+		{"fits", "type", 4, []string{"type"}},
+		{"wraps", "abcdef", 4, []string{"abcd", "ef"}},
+		{"multibyte", "äöüß", 2, []string{"äö", "üß"}},
+		{"wide characters", "日本語", 4, []string{"日本", "語"}},
+		{"emoji sequence", "a👨‍👩‍👧b", 3, []string{"a👨‍👩‍👧", "b"}},
+		{"combining marks", "ééé", 2, []string{"éé", "é"}},
+		{"zero width", "type", 0, []string{"type"}},
+		{"negative width", "type", -1, []string{"type"}},
+		{"empty", "", 0, []string{""}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := wrapText(tt.text, tt.width); got != tt.want {
+			if got := wrapText(tt.text, tt.width); !slices.Equal(got, tt.want) {
 				t.Errorf("wrapText(%q, %d) = %q, want %q", tt.text, tt.width, got, tt.want)
 			}
 		})
@@ -61,32 +67,74 @@ func TestNewTableWithoutColumns(t *testing.T) {
 	}
 }
 
-func TestTableWithManyColumnsFitsContent(t *testing.T) {
+func render(tbl *Table) []string {
+	var out bytes.Buffer
+	tbl.RenderTo(&out)
+	return strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+}
+
+func assertAligned(t *testing.T, lines []string) {
+	t.Helper()
+	want := uniseg.StringWidth(lines[0])
+	for _, line := range lines {
+		if got := uniseg.StringWidth(line); got != want {
+			t.Errorf("line %q has width %d, want %d", line, got, want)
+		}
+	}
+}
+
+func TestRenderAlignsWideCharacters(t *testing.T) {
+	tbl := newTable([]string{"name", "value"}, 80)
+	tbl.AddRow([]string{"日本語", "x"})
+	tbl.AddRow([]string{"👍", "y"})
+	tbl.AddRow([]string{"é", "z"})
+
+	want := []string{
+		"+--------+-------+",
+		"| name   | value |",
+		"+--------+-------+",
+		"| 日本語 | x     |",
+		"| 👍     | y     |",
+		"| é      | z     |",
+		"+--------+-------+",
+	}
+	if got := render(tbl); !slices.Equal(got, want) {
+		t.Errorf("RenderTo() =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestRenderWithManyColumnsIsAligned(t *testing.T) {
 	for _, width := range []int{80, 99, 131} {
 		t.Run(strconv.Itoa(width), func(t *testing.T) {
 			headers := make([]string, 33)
 			row := make([]string, 33)
 			for i := range headers {
 				headers[i] = "request_processing_time"
-				row[i] = "2018-11-30 22:24:10.186641 +0000 UTC"
+				row[i] = "2018-11-30 22:24:10.186641"
 			}
 			headers[0] = "type"
 			row[0] = "http"
 
 			tbl := newTable(headers, width)
 			tbl.AddRow(row)
-			tbl.optimizeColumnWidths()
-			tbl.rewrapContent()
 
-			for _, cells := range append([][]string{tbl.headers}, tbl.rows...) {
-				for i, cell := range cells {
-					for _, line := range strings.Split(cell, "\n") {
-						if n := utf8.RuneCountInString(line); n > tbl.colWidths[i] {
-							t.Errorf("column %d: line %q has %d runes, width is %d", i, line, n, tbl.colWidths[i])
-						}
-					}
-				}
-			}
+			assertAligned(t, render(tbl))
 		})
 	}
+}
+
+func TestRenderCleansControlCharacters(t *testing.T) {
+	tbl := newTable([]string{"user_agent"}, 80)
+	tbl.AddRow([]string{"line one\nline\ttwo\r\x1b[31mred"})
+
+	lines := render(tbl)
+	output := strings.Join(lines, "\n")
+
+	if strings.Contains(output, "\x1b") {
+		t.Errorf("output contains an escape character: %q", output)
+	}
+	if !strings.Contains(output, "line one line two �[31mred") {
+		t.Errorf("output = %q, want the cleaned value", output)
+	}
+	assertAligned(t, lines)
 }

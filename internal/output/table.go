@@ -3,9 +3,12 @@ package output
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
+	"unicode"
 
+	"github.com/rivo/uniseg"
 	"golang.org/x/term"
 )
 
@@ -29,16 +32,14 @@ func NewTable(headers []string) *Table {
 func newTable(headers []string, width int) *Table {
 	colWidth := max(width/max(len(headers), 1)-3, minColWidth)
 	colWidths := make([]int, len(headers))
-	for i := range colWidths {
-		colWidths[i] = colWidth
-	}
-
+	cleanHeaders := make([]string, len(headers))
 	for i, header := range headers {
-		headers[i] = wrapText(header, colWidths[i])
+		colWidths[i] = colWidth
+		cleanHeaders[i] = cleanCell(header)
 	}
 
 	return &Table{
-		headers:   headers,
+		headers:   cleanHeaders,
 		colWidths: colWidths,
 	}
 }
@@ -49,11 +50,11 @@ func (t *Table) AddRow(row []string) {
 		return
 	}
 
-	for i, col := range row {
-		row[i] = wrapText(col, t.colWidths[i])
+	cells := make([]string, len(row))
+	for i, cell := range row {
+		cells[i] = cleanCell(cell)
 	}
-
-	t.rows = append(t.rows, row)
+	t.rows = append(t.rows, cells)
 }
 
 func getTerminalWidth() (int, error) {
@@ -65,145 +66,117 @@ func getTerminalWidth() (int, error) {
 	return 0, errors.New("no terminal on stdout or stdin")
 }
 
-func wrapText(text string, width int) string {
-	runes := []rune(text)
-	if width < 1 || len(runes) <= width {
-		return text
+func cleanCell(text string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\t' || r == '\n' || r == '\r':
+			return ' '
+		case unicode.IsControl(r):
+			return '�'
+		default:
+			return r
+		}
+	}, text)
+}
+
+func wrapText(text string, width int) []string {
+	if width < 1 || uniseg.StringWidth(text) <= width {
+		return []string{text}
 	}
 
-	var wrapped strings.Builder
-	for len(runes) > width {
-		wrapped.WriteString(string(runes[:width]))
-		wrapped.WriteString("\n")
-		runes = runes[width:]
+	var lines []string
+	var line strings.Builder
+	lineWidth := 0
+	state := -1
+	for text != "" {
+		var cluster string
+		var clusterWidth int
+		cluster, text, clusterWidth, state = uniseg.FirstGraphemeClusterInString(text, state)
+		if lineWidth > 0 && lineWidth+clusterWidth > width {
+			lines = append(lines, line.String())
+			line.Reset()
+			lineWidth = 0
+		}
+		line.WriteString(cluster)
+		lineWidth += clusterWidth
 	}
-	wrapped.WriteString(string(runes))
-
-	return wrapped.String()
+	return append(lines, line.String())
 }
 
 func (t *Table) Render() {
-	t.optimizeColumnWidths()
-	t.rewrapContent()
+	t.RenderTo(os.Stdout)
+}
 
-	separator := t.createSeparator()
+func (t *Table) RenderTo(w io.Writer) {
+	t.fitColumnWidths()
+	separator := t.separator()
 
-	fmt.Println(separator)
-	t.printRow(t.headers)
-	fmt.Println(separator)
-
+	fmt.Fprintln(w, separator)
+	t.printRow(w, t.headers)
+	fmt.Fprintln(w, separator)
 	for _, row := range t.rows {
-		t.printRow(row)
+		t.printRow(w, row)
 	}
-
-	fmt.Println(separator)
+	fmt.Fprintln(w, separator)
 }
 
-func (t *Table) optimizeColumnWidths() {
-	usedWidths := make([]int, len(t.colWidths))
-	totalWonSpace := 0
-	var shrunkCols []int
-
-	for i, colWidth := range t.colWidths {
-		maxUsedWidth := 0
-		for _, content := range append([]string{t.headers[i]}, t.getColumnContent(i)...) {
-			for _, line := range strings.Split(content, "\n") {
-				if len(line) > maxUsedWidth {
-					maxUsedWidth = len(line)
-				}
-			}
+func (t *Table) fitColumnWidths() {
+	needed := make([]int, len(t.colWidths))
+	spare, cut := 0, 0
+	for i, limit := range t.colWidths {
+		needed[i] = max(1, uniseg.StringWidth(t.headers[i]))
+		for _, row := range t.rows {
+			needed[i] = max(needed[i], uniseg.StringWidth(row[i]))
 		}
 
-		if maxUsedWidth < colWidth {
-			wonSpace := colWidth - maxUsedWidth
-			totalWonSpace += wonSpace
-			t.colWidths[i] = maxUsedWidth
-			shrunkCols = append(shrunkCols, i)
+		if needed[i] <= limit {
+			spare += limit - needed[i]
+			t.colWidths[i] = needed[i]
+		} else {
+			cut++
 		}
-		usedWidths[i] = maxUsedWidth
 	}
 
-	if totalWonSpace > 0 {
-		columnsNeedingSpace := 0
-		for i, colWidth := range t.colWidths {
-			if colWidth == usedWidths[i] && !contains(shrunkCols, i) {
-				columnsNeedingSpace++
-			}
-		}
-
-		if columnsNeedingSpace > 0 {
-			extraSpacePerColumn := totalWonSpace / columnsNeedingSpace
-			for i := range t.colWidths {
-				if t.colWidths[i] == usedWidths[i] && !contains(shrunkCols, i) {
-					t.colWidths[i] += extraSpacePerColumn
-				}
-			}
+	if cut == 0 {
+		return
+	}
+	share := spare / cut
+	for i, width := range t.colWidths {
+		if needed[i] > width {
+			t.colWidths[i] = min(needed[i], width+share)
 		}
 	}
 }
 
-func contains(arr []int, target int) bool {
-	for _, value := range arr {
-		if value == target {
-			return true
-		}
-	}
-	return false
-}
-
-func (t *Table) rewrapContent() {
-	for i, header := range t.headers {
-		unwrappedHeader := unwrapText(header)
-		t.headers[i] = wrapText(unwrappedHeader, t.colWidths[i])
-	}
-
-	for i, row := range t.rows {
-		for j, col := range row {
-			unwrappedCol := unwrapText(col)
-			t.rows[i][j] = wrapText(unwrappedCol, t.colWidths[j])
-		}
-	}
-}
-
-func unwrapText(text string) string {
-	return strings.ReplaceAll(text, "\n", "")
-}
-
-func (t *Table) getColumnContent(columnIndex int) []string {
-	content := make([]string, len(t.rows))
-	for i, row := range t.rows {
-		content[i] = row[columnIndex]
-	}
-	return content
-}
-
-func (t *Table) createSeparator() string {
-	parts := make([]string, len(t.headers))
+func (t *Table) separator() string {
+	parts := make([]string, len(t.colWidths))
 	for i, width := range t.colWidths {
 		parts[i] = strings.Repeat("-", width+2)
 	}
 	return "+" + strings.Join(parts, "+") + "+"
 }
 
-func (t *Table) printRow(row []string) {
-	lines := make([][]string, len(row))
-	maxLines := 1
-	for i, col := range row {
-		lines[i] = strings.Split(col, "\n")
-		if len(lines[i]) > maxLines {
-			maxLines = len(lines[i])
-		}
+func (t *Table) printRow(w io.Writer, row []string) {
+	cells := make([][]string, len(row))
+	height := 1
+	for i, cell := range row {
+		cells[i] = wrapText(cell, t.colWidths[i])
+		height = max(height, len(cells[i]))
 	}
 
-	for i := 0; i < maxLines; i++ {
-		parts := make([]string, len(row))
-		for j, colLines := range lines {
-			if i < len(colLines) {
-				parts[j] = fmt.Sprintf(" %-*s ", t.colWidths[j], colLines[i])
-			} else {
-				parts[j] = fmt.Sprintf(" %-*s ", t.colWidths[j], "")
+	for lineIndex := range height {
+		var b strings.Builder
+		b.WriteString("|")
+		for i, lines := range cells {
+			line := ""
+			if lineIndex < len(lines) {
+				line = lines[lineIndex]
 			}
+			b.WriteString(" ")
+			b.WriteString(line)
+			b.WriteString(strings.Repeat(" ", max(0, t.colWidths[i]-uniseg.StringWidth(line))))
+			b.WriteString(" |")
 		}
-		fmt.Println("|" + strings.Join(parts, "|") + "|")
+		fmt.Fprintln(w, b.String())
 	}
 }
