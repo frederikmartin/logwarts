@@ -29,6 +29,7 @@ var (
 	region             string
 	source             string
 	statsRequestFilter string
+	outputFormat       string
 )
 
 var rootCmd = &cobra.Command{
@@ -68,6 +69,13 @@ func init() {
 	importCmd.Flags().StringVarP(&region, "region", "r", "", "AWS region of the S3 bucket (default: detect the region of the bucket)")
 
 	statsCmd.Flags().StringVarP(&statsRequestFilter, "filter", "f", "", "Regex pattern to filter requests")
+
+	for _, cmd := range []*cobra.Command{queryCmd, statsCmd} {
+		cmd.Flags().StringVarP(&outputFormat, "format", "o", "table", "Output format: "+strings.Join(output.Formats, ", ")+" (all formats except table write each row at once)")
+		cmd.RegisterFlagCompletionFunc("format", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
+			return output.Formats, cobra.ShellCompDirectiveNoFileComp
+		})
+	}
 
 	sessionCmd.AddCommand(sessionCreateCmd, sessionAttachCmd, sessionListCmd, sessionKillCmd)
 	fieldsCmd.AddCommand(fieldsListCmd)
@@ -344,13 +352,20 @@ var queryCmd = &cobra.Command{
 	Short: "Run a SQL query against database",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := output.CheckFormat(outputFormat); err != nil {
+			return err
+		}
+
 		sess, dbConn, err := openActiveSession()
 		if err != nil {
 			return err
 		}
 		defer dbConn.Close()
 
-		if err := db.QueryLogs(cmd.Context(), dbConn, sess.Name, args[0], displayResults); err != nil {
+		write := func(rows *sql.Rows) error {
+			return writeResults(cmd, rows)
+		}
+		if err := db.QueryLogs(cmd.Context(), dbConn, sess.Name, args[0], write); err != nil {
 			return fmt.Errorf("failed to execute query: %w", err)
 		}
 		return nil
@@ -363,6 +378,9 @@ var statsCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := validateRegex(statsRequestFilter); err != nil {
 			return fmt.Errorf("filter is not a valid regex pattern: %w", err)
+		}
+		if err := output.CheckFormat(outputFormat); err != nil {
+			return err
 		}
 
 		sess, dbConn, err := openActiveSession()
@@ -377,7 +395,7 @@ var statsCmd = &cobra.Command{
 		}
 		defer stats.Close()
 
-		if err := displayResults(stats); err != nil {
+		if err := writeResults(cmd, stats); err != nil {
 			return fmt.Errorf("failed to display results: %w", err)
 		}
 		return nil
@@ -408,42 +426,52 @@ func validateRegex(pattern string) error {
 	return err
 }
 
-func displayResults(rows *sql.Rows) error {
-	columns, err := rows.Columns()
+func writeResults(cmd *cobra.Command, rows *sql.Rows) error {
+	buffer := bufio.NewWriter(cmd.OutOrStdout())
+	writer, err := output.NewWriter(outputFormat, buffer)
 	if err != nil {
-		return fmt.Errorf("failed to get columns: %w", err)
+		return err
 	}
+
+	err = streamRows(rows, writer)
+	if flushErr := buffer.Flush(); err == nil {
+		err = flushErr
+	}
+	return err
+}
+
+func streamRows(rows *sql.Rows, writer output.Writer) error {
 	columnTypes, err := rows.ColumnTypes()
 	if err != nil {
 		return fmt.Errorf("failed to get column types: %w", err)
 	}
+	columns := make([]output.Column, len(columnTypes))
+	for i, columnType := range columnTypes {
+		columns[i] = output.Column{Name: columnType.Name(), Type: columnType.DatabaseTypeName()}
+	}
+	if err := writer.Begin(columns); err != nil {
+		return fmt.Errorf("failed to write results: %w", err)
+	}
 
-	tbl := output.NewTable(columns)
-
-	values := make([]interface{}, len(columns))
-	valuePtrs := make([]interface{}, len(columns))
+	values := make([]any, len(columns))
+	valuePtrs := make([]any, len(columns))
 	for i := range values {
 		valuePtrs[i] = &values[i]
 	}
-
 	for rows.Next() {
-		err := rows.Scan(valuePtrs...)
-		if err != nil {
+		if err := rows.Scan(valuePtrs...); err != nil {
 			return fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		row := make([]string, len(columns))
-		for i, val := range values {
-			row[i] = output.FormatValue(val, columnTypes[i].DatabaseTypeName())
+		if err := writer.Row(values); err != nil {
+			return fmt.Errorf("failed to write results: %w", err)
 		}
-		tbl.AddRow(row)
 	}
-
-	if err = rows.Err(); err != nil {
+	if err := rows.Err(); err != nil {
 		return fmt.Errorf("error during rows iteration: %w", err)
 	}
 
-	tbl.Render()
-
+	if err := writer.End(); err != nil {
+		return fmt.Errorf("failed to write results: %w", err)
+	}
 	return nil
 }

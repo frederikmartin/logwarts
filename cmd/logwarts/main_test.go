@@ -12,6 +12,7 @@ import (
 
 	"github.com/frederikmartin/logwarts/internal/db"
 	"github.com/frederikmartin/logwarts/internal/session"
+	"github.com/spf13/cobra"
 )
 
 func executeCommand(t *testing.T, args ...string) (string, error) {
@@ -165,7 +166,8 @@ func TestImportRejectsFileArgumentsWithS3Source(t *testing.T) {
 	}
 }
 
-func TestImportFileArguments(t *testing.T) {
+func setupTestSession(t *testing.T) (string, string) {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
@@ -181,6 +183,60 @@ func TestImportFileArguments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("filepath.Abs() error = %v", err)
 	}
+	return dbPath, sample
+}
+
+func resetFormatFlag(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() {
+		outputFormat = "table"
+		for _, cmd := range []*cobra.Command{queryCmd, statsCmd} {
+			cmd.Flags().Lookup("format").Changed = false
+		}
+	})
+}
+
+func TestQueryOutputFormats(t *testing.T) {
+	_, sample := setupTestSession(t)
+	if _, err := executeCommand(t, "import", sample); err != nil {
+		t.Fatalf("import %s error = %v", sample, err)
+	}
+	resetFormatFlag(t)
+	query := "SELECT type, elb_status_code, time FROM alb_logs ORDER BY time LIMIT 2"
+
+	tests := []struct {
+		format string
+		want   string
+	}{
+		{"csv", "type,elb_status_code,time\nhttp,200,2018-11-30 22:24:10.186641\nhttps,404,2018-11-30 22:25:15.786541\n"},
+		{"jsonl", `{"type":"http","elb_status_code":200,"time":"2018-11-30 22:24:10.186641"}` + "\n" +
+			`{"type":"https","elb_status_code":404,"time":"2018-11-30 22:25:15.786541"}` + "\n"},
+	}
+	for _, tt := range tests {
+		out, err := executeCommand(t, "query", "--format", tt.format, query)
+		if err != nil {
+			t.Fatalf("query --format %s error = %v", tt.format, err)
+		}
+		if out != tt.want {
+			t.Errorf("query --format %s =\n%s\nwant\n%s", tt.format, out, tt.want)
+		}
+	}
+}
+
+func TestUnknownFormatFailsBeforeDatabaseAccess(t *testing.T) {
+	resetFormatFlag(t)
+	for _, args := range [][]string{
+		{"query", "--format", "xml", "SELECT 1"},
+		{"stats", "--format", "xml"},
+	} {
+		if _, err := executeCommand(t, args...); err == nil || !strings.Contains(err.Error(), "unknown output format") {
+			t.Errorf("logwarts %s: error = %v, want unknown output format", strings.Join(args, " "), err)
+		}
+	}
+}
+
+func TestImportFileArguments(t *testing.T) {
+	dbPath, sample := setupTestSession(t)
 
 	if _, err := executeCommand(t, "import", sample); err != nil {
 		t.Fatalf("import %s error = %v", sample, err)

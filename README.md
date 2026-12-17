@@ -15,7 +15,6 @@ Welcome to **Logwarts**, an open-source command-line tool designed for efficient
 
 ### Ideas
 
-- CSV export
 - Analytics report export
 - Make available via Homebrew
 
@@ -111,6 +110,23 @@ logwarts query "SELECT * FROM alb_logs LIMIT 10;"
 This command retrieves the first 10 rows from the ALB log table associated with the active session `my_session`.
 
 `alb_logs` is a read-only view of the log table of the active session. To change or delete data, use the table name `alb_logs_<session_name>`, for example `alb_logs_my_session`.
+
+### Output Formats
+
+`query` and `stats` print a table by default. Use `--format` (or `-o`) to select another format:
+
+```bash
+logwarts query -o csv "SELECT time, request, elb_status_code FROM alb_logs" > requests.csv
+logwarts query -o json "SELECT * FROM alb_logs LIMIT 5"         # one JSON array
+logwarts query -o jsonl "SELECT * FROM alb_logs" | jq .request   # one JSON object per line
+logwarts query -o vertical "SELECT * FROM alb_logs LIMIT 1"      # one field per line
+```
+
+The table format keeps all rows in memory to calculate the column widths. The other formats write each row at once. DuckDB still keeps the query result in memory, so for very large exports, let DuckDB write the file directly:
+
+```bash
+logwarts query "COPY (SELECT * FROM alb_logs) TO 'alb_logs.csv' (HEADER)"
+```
 
 ### Displaying Statistics with a Request Filter
 
