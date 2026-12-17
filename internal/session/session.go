@@ -73,22 +73,22 @@ func Init() error {
 	return nil
 }
 
-func CreateSession(name string, dbPath string) error {
+func CreateSession(name string, dbPath string) (string, error) {
 	sessionLock.Lock()
 	defer sessionLock.Unlock()
 
 	if sessionDB == nil {
-		return errNotInitialized
+		return "", errNotInitialized
 	}
 
 	sessionName, err := SanitizeSessionName(name)
 	if err != nil {
-		return fmt.Errorf("invalid session name: %w", err)
+		return "", fmt.Errorf("invalid session name: %w", err)
 	}
 
 	tx, err := sessionDB.Begin()
 	if err != nil {
-		return fmt.Errorf("failed to start transaction: %w", err)
+		return "", fmt.Errorf("failed to start transaction: %w", err)
 	}
 	defer tx.Rollback()
 
@@ -96,47 +96,46 @@ func CreateSession(name string, dbPath string) error {
 	existsQuery := `SELECT EXISTS (SELECT 1 FROM sessions WHERE name = ?)`
 	err = tx.QueryRow(existsQuery, sessionName).Scan(&exists)
 	if err != nil {
-		return fmt.Errorf("failed to check session name: %w", err)
+		return "", fmt.Errorf("failed to check session name: %w", err)
 	}
 	if exists {
-		return fmt.Errorf("session '%s' already exists, use 'session attach %s' to switch to it", sessionName, sessionName)
+		return "", fmt.Errorf("session '%s' already exists, use 'session attach %s' to switch to it", sessionName, sessionName)
 	}
 
 	inactivateSessionsQuery := `UPDATE sessions SET state = 'inactive' WHERE state = 'active'`
 	_, err = tx.Exec(inactivateSessionsQuery)
 	if err != nil {
-		return fmt.Errorf("failed to inactivate sessions: %w", err)
+		return "", fmt.Errorf("failed to inactivate sessions: %w", err)
 	}
 
 	insertQuery := `INSERT INTO sessions (name, state, db_path) VALUES (?, 'active', ?)`
 	_, err = tx.Exec(insertQuery, sessionName, dbPath)
 	if err != nil {
-		return fmt.Errorf("failed to create session: %w", err)
+		return "", fmt.Errorf("failed to create session: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("failed to create session: %w", err)
+		return "", fmt.Errorf("failed to create session: %w", err)
 	}
-	fmt.Printf("Session '%s' created successfully\n", sessionName)
-	return nil
+	return sessionName, nil
 }
 
-func AttachSession(name string) error {
+func AttachSession(name string) (string, error) {
 	sessionLock.Lock()
 	defer sessionLock.Unlock()
 
 	if sessionDB == nil {
-		return errNotInitialized
+		return "", errNotInitialized
 	}
 
 	sessionName, err := SanitizeSessionName(name)
 	if err != nil {
-		return fmt.Errorf("invalid session name: %w", err)
+		return "", fmt.Errorf("invalid session name: %w", err)
 	}
 
 	tx, err := sessionDB.Begin()
 	if err != nil {
-		return fmt.Errorf("failed to start transaction: %w", err)
+		return "", fmt.Errorf("failed to start transaction: %w", err)
 	}
 	defer tx.Rollback()
 
@@ -144,28 +143,26 @@ func AttachSession(name string) error {
 	selectQuery := `SELECT id FROM sessions WHERE name = ?`
 	err = tx.QueryRow(selectQuery, sessionName).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("session with name '%s' not found", sessionName)
+		return "", fmt.Errorf("session with name '%s' not found", sessionName)
 	}
 	if err != nil {
-		return fmt.Errorf("failed to read session '%s': %w", sessionName, err)
+		return "", fmt.Errorf("failed to read session '%s': %w", sessionName, err)
 	}
 
 	inactivateSessionsQuery := `UPDATE sessions SET state = 'inactive' WHERE state = 'active'`
 	if _, err := tx.Exec(inactivateSessionsQuery); err != nil {
-		return fmt.Errorf("failed to inactivate sessions: %w", err)
+		return "", fmt.Errorf("failed to inactivate sessions: %w", err)
 	}
 
 	activateSessionQuery := `UPDATE sessions SET state = 'active' WHERE id = ?`
 	if _, err := tx.Exec(activateSessionQuery, id); err != nil {
-		return fmt.Errorf("failed to activate session '%s': %w", sessionName, err)
+		return "", fmt.Errorf("failed to activate session '%s': %w", sessionName, err)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("failed to activate session '%s': %w", sessionName, err)
+		return "", fmt.Errorf("failed to activate session '%s': %w", sessionName, err)
 	}
-
-	fmt.Printf("Attached to session: %s\n", sessionName)
-	return nil
+	return sessionName, nil
 }
 
 func GetActiveSession() (*Session, error) {

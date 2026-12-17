@@ -1,6 +1,7 @@
 package session
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -55,7 +56,7 @@ func TestInitCreatesPrivateDatabaseInConfigDir(t *testing.T) {
 
 func createTestSession(t *testing.T, name, dbPath string) {
 	t.Helper()
-	if err := CreateSession(name, dbPath); err != nil {
+	if _, err := CreateSession(name, dbPath); err != nil {
 		t.Fatalf("CreateSession(%q) error = %v", name, err)
 	}
 }
@@ -76,7 +77,7 @@ func TestCreateSessionWithExistingNameKeepsActiveSession(t *testing.T) {
 	createTestSession(t, "first", "/data/first.duckdb")
 	createTestSession(t, "second", "/data/second.duckdb")
 
-	if err := CreateSession("First", "/data/other.duckdb"); err == nil {
+	if _, err := CreateSession("First", "/data/other.duckdb"); err == nil {
 		t.Fatal("CreateSession() error = nil, want error")
 	}
 
@@ -94,7 +95,7 @@ func TestCreateSessionWithInvalidNameKeepsActiveSession(t *testing.T) {
 	initTestSessions(t)
 	createTestSession(t, "first", "/data/first.duckdb")
 
-	if err := CreateSession("", "/data/other.duckdb"); err == nil {
+	if _, err := CreateSession("", "/data/other.duckdb"); err == nil {
 		t.Fatal("CreateSession() error = nil, want error")
 	}
 
@@ -106,11 +107,60 @@ func TestAttachSessionUsesSanitizedName(t *testing.T) {
 	createTestSession(t, "My-Sess", "/data/first.duckdb")
 	createTestSession(t, "other", "/data/other.duckdb")
 
-	if err := AttachSession("My-Sess"); err != nil {
+	name, err := AttachSession("My-Sess")
+	if err != nil {
 		t.Fatalf("AttachSession() error = %v", err)
 	}
 
+	if name != "my_sess" {
+		t.Errorf("AttachSession() = %q, want %q", name, "my_sess")
+	}
 	assertActiveSession(t, "my_sess")
+}
+
+func captureStdout(t *testing.T, run func()) string {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe() error = %v", err)
+	}
+	stdout := os.Stdout
+	os.Stdout = writer
+	defer func() { os.Stdout = stdout }()
+
+	run()
+
+	writer.Close()
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("read captured stdout error = %v", err)
+	}
+	return string(data)
+}
+
+func TestCreateAndAttachSessionPrintNothing(t *testing.T) {
+	initTestSessions(t)
+	var created, attached string
+
+	out := captureStdout(t, func() {
+		var err error
+		if created, err = CreateSession("My-Sess", "/data/first.duckdb"); err != nil {
+			t.Fatalf("CreateSession() error = %v", err)
+		}
+		if _, err = CreateSession("other", "/data/other.duckdb"); err != nil {
+			t.Fatalf("CreateSession() error = %v", err)
+		}
+		if attached, err = AttachSession("MY-SESS"); err != nil {
+			t.Fatalf("AttachSession() error = %v", err)
+		}
+	})
+
+	if out != "" {
+		t.Errorf("stdout = %q, want empty", out)
+	}
+	if created != "my_sess" || attached != "my_sess" {
+		t.Errorf("CreateSession(), AttachSession() = %q, %q, want %q, %q", created, attached, "my_sess", "my_sess")
+	}
 }
 
 func TestAttachSessionFailureKeepsActiveSession(t *testing.T) {
@@ -118,7 +168,7 @@ func TestAttachSessionFailureKeepsActiveSession(t *testing.T) {
 	createTestSession(t, "first", "/data/first.duckdb")
 
 	for _, name := range []string{"missing", ""} {
-		if err := AttachSession(name); err == nil {
+		if _, err := AttachSession(name); err == nil {
 			t.Errorf("AttachSession(%q) error = nil, want error", name)
 		}
 	}

@@ -123,9 +123,11 @@ var sessionAttachCmd = &cobra.Command{
 	Short: "Make an existing session active",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if err := session.AttachSession(args[0]); err != nil {
+		name, err := session.AttachSession(args[0])
+		if err != nil {
 			return fmt.Errorf("failed to attach to session: %w", err)
 		}
+		fmt.Printf("Attached to session: %s\n", name)
 		return nil
 	},
 }
@@ -164,13 +166,11 @@ func createSession(name string) error {
 		return fmt.Errorf("failed to get working directory: %w", err)
 	}
 	dbPath := filepath.Join(wd, "logwarts.duckdb")
-	if err := session.CreateSession(name, dbPath); err != nil {
+	sessionName, err := session.CreateSession(name, dbPath)
+	if err != nil {
 		return fmt.Errorf("failed to create session: %w", err)
 	}
-	sess, err := session.GetActiveSession()
-	if err != nil {
-		return fmt.Errorf("failed to get active session: %w", err)
-	}
+	fmt.Printf("Session '%s' created successfully\n", sessionName)
 
 	dbConn, err := db.Connect(dbPath)
 	if err != nil {
@@ -178,15 +178,15 @@ func createSession(name string) error {
 	}
 	defer dbConn.Close()
 
-	count, err := db.LogCount(dbConn, sess.Name)
+	count, err := db.LogCount(dbConn, sessionName)
 	if err != nil {
 		return fmt.Errorf("failed to check existing logs: %w", err)
 	}
 	if count > 0 {
-		fmt.Printf("Session '%s' contains %d log rows from an earlier session with the same name. Use 'session kill %s' to delete them\n", sess.Name, count, sess.Name)
+		fmt.Printf("Session '%s' contains %d log rows from an earlier session with the same name. Use 'session kill %s' to delete them\n", sessionName, count, sessionName)
 	}
 
-	if err := db.EnsureLogTable(dbConn, sess.Name); err != nil {
+	if err := db.EnsureLogTable(dbConn, sessionName); err != nil {
 		return fmt.Errorf("failed to initialize log table: %w", err)
 	}
 	return nil

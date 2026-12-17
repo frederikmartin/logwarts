@@ -176,7 +176,7 @@ func setupTestSession(t *testing.T) (string, string) {
 	}
 	t.Cleanup(func() { session.Close() })
 	dbPath := filepath.Join(home, "logwarts.duckdb")
-	if err := session.CreateSession("t", dbPath); err != nil {
+	if _, err := session.CreateSession("t", dbPath); err != nil {
 		t.Fatalf("session.CreateSession() error = %v", err)
 	}
 	sample, err := filepath.Abs("../../testdata/sample.log")
